@@ -96,6 +96,7 @@ public class MainActivity extends Activity {
 
     private static final String PREFS_NAME = "jojo_gh_arabic_launcher_prefs";
     private static final String KEY_BRIDGE_TOKEN = "bridge_auth_token";
+    private static final String KEY_LAST_DBL_TRACE = "last_dbl_patch_trace";
 
     private enum AccessMode {
         NONE,
@@ -673,6 +674,59 @@ public class MainActivity extends Activity {
         String token = sb.toString();
         prefs.edit().putString(KEY_BRIDGE_TOKEN, token).apply();
         return token;
+    }
+
+    private void saveLastDblPatchTrace(String trace) {
+        if (trace == null || trace.trim().isEmpty()) {
+            return;
+        }
+        String clean = trace.trim();
+        lastDblPatchTrace = clean;
+        ShellBridgeServer.lastDblPatchTrace = clean;
+        UnityCatalogPatcher.lastDblPatchTrace = clean;
+        try {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_LAST_DBL_TRACE, clean)
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private String loadLastDblPatchTrace() {
+        try {
+            String saved = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .getString(KEY_LAST_DBL_TRACE, null);
+            if (saved != null && !saved.trim().isEmpty()) {
+                lastDblPatchTrace = saved.trim();
+                return lastDblPatchTrace;
+            }
+        } catch (Throwable ignored) {
+        }
+        return lastDblPatchTrace;
+    }
+
+    private void extractAndSaveDblTrace(String result) {
+        if (result == null) {
+            return;
+        }
+        int traceIdx = result.indexOf("|TRACE|");
+        if (traceIdx >= 0) {
+            String tr = result.substring(traceIdx + "|TRACE|".length()).trim();
+            if (!tr.isEmpty()) {
+                saveLastDblPatchTrace(tr);
+                return;
+            }
+        }
+        for (String p : result.split("\\|")) {
+            if (p != null && p.startsWith("dbl_trace=")) {
+                String tr = p.substring("dbl_trace=".length()).trim();
+                if (!tr.isEmpty()) {
+                    saveLastDblPatchTrace(tr);
+                    return;
+                }
+            }
+        }
     }
 
     private void loadFonts() {
@@ -3769,6 +3823,7 @@ public class MainActivity extends Activity {
                         ? SafHelper.applyInstall(this, tree, effectiveStage, patchVer, normSubpath, activePkg, null)
                         : "ERR|NO_SAF";
             }
+            extractAndSaveDblTrace(result);
             if (result != null && result.startsWith("OK|")) {
                 isPatchCurrentlyInstalled = true;
                 installedPatchVersion = patchVer;
@@ -5058,11 +5113,10 @@ public class MainActivity extends Activity {
             result = SafHelper.applyInstall(this, tree, stageDir, patchVersion, normSubpath, activePkg, listener);
         }
 
+        extractAndSaveDblTrace(result);
         if (result != null && result.contains("NEEDS_INTERNAL_OTA_UPDATE")) {
-            String[] otaParts = result.split("\\|", 3);
-            if (otaParts.length >= 3 && !otaParts[2].trim().isEmpty()) {
-                lastDblPatchTrace = "NEEDS_INTERNAL_OTA_UPDATE: " + otaParts[2].trim();
-                ShellBridgeServer.lastDblPatchTrace = lastDblPatchTrace;
+            if (result.contains("|TRACE|")) {
+                saveLastDblPatchTrace("NEEDS_INTERNAL_OTA_UPDATE: " + result.substring(result.indexOf("|TRACE|") + 7).trim());
             }
             final String otaMsg = "افتح اللعبة أولاً لإكمال تحميل التحديث الداخلي، ثم اضغط تثبيت التعريب";
             mainHandler.post(() -> {
@@ -6197,6 +6251,7 @@ public class MainActivity extends Activity {
         String targetVer = (!prof.targetGameVersionName.isEmpty() ? prof.targetGameVersionName : "?")
                 + " (code " + prof.targetGameVersionCode + ")";
 
+        String traceText = loadLastDblPatchTrace();
         String report = "```text\n"
                 + "=== RDAV Launcher Diagnostic Report ===\n"
                 + "Launcher Version : v" + LauncherConfig.APP_VERSION + "\n"
@@ -6209,7 +6264,7 @@ public class MainActivity extends Activity {
                 + "Installed Version: " + installedVer + "\n"
                 + "Target Version   : " + targetVer + "\n"
                 + "Last Error       : " + lastRecordedError + "\n"
-                + "DBL Patch Trace  : " + lastDblPatchTrace + "\n"
+                + "DBL Patch Trace  : " + traceText + "\n"
                 + "```";
 
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);

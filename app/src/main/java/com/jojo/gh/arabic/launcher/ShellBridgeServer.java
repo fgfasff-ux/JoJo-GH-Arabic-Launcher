@@ -554,7 +554,7 @@ public class ShellBridgeServer {
                             + "; bundlesCount=" + bundleCount;
                     lastDblPatchTrace = diag;
                     UnityCatalogPatcher.lastDblPatchTrace = diag;
-                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE|" + sanitizeDblTrace(diag);
+                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE|TRACE|" + sanitizeDblTrace(diag);
                 }
                 origCatMd5 = UnityCatalogPatcher.computeFileDigestHex(dblLiveCatalog, "MD5");
                 origCatSha1 = UnityCatalogPatcher.computeFileDigestHex(dblLiveCatalog, "SHA-1");
@@ -868,7 +868,7 @@ public class ShellBridgeServer {
                 String cleanTrace = sanitizeDblTrace(dblTrace.toString());
                 lastDblPatchTrace = cleanTrace;
                 UnityCatalogPatcher.lastDblPatchTrace = cleanTrace;
-                traceSuffix = "|dbl_trace=" + cleanTrace;
+                traceSuffix = "|TRACE|" + cleanTrace;
             }
 
             return "OK|INSTALLED|" + nextManifest.patchVersion + "|" + nextManifest.entries.size()

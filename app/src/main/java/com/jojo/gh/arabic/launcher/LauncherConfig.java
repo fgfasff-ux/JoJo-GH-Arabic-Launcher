@@ -102,7 +102,7 @@ public final class LauncherConfig {
     // 4) إعدادات جسر Shizuku المحلي
     // =========================================================================
     public static final int BRIDGE_PORT = 38922;
-    public static final String BRIDGE_REV = "r17";
+    public static final String BRIDGE_REV = "r18";
     public static final String SHIZUKU_PACKAGE = SecretVault.shizukuPackage();
 
     // =========================================================================
