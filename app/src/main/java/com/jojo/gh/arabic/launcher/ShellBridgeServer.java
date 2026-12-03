@@ -41,6 +41,7 @@ public class ShellBridgeServer {
     private static final Object MUTATE_LOCK = new Object();
     private static volatile boolean shellStorageGranted = false;
     private static volatile String expectedAuthToken = "";
+    public static volatile String lastDblPatchTrace = "لم يتم تشغيل التثبيت بعد";
 
     public interface ProgressListener {
         void onProgress(int percent, String message);
@@ -534,13 +535,43 @@ public class ShellBridgeServer {
             if (!isGameInitialized(filesDir)) {
                 return "ERR|NEEDS_FIRST_LAUNCH";
             }
+            boolean isDbl = "com.bandainamcoent.dblegends_ww".equals(targetPackage != null ? targetPackage.trim() : "");
             File dblLiveCatalog = null;
-            if ("com.bandainamcoent.dblegends_ww".equals(targetPackage != null ? targetPackage.trim() : "")) {
+            String origCatMd5 = "";
+            String origCatSha1 = "";
+            String origCatSha256 = "";
+            String dblLangLiveRel = "";
+            StringBuilder dblTrace = new StringBuilder();
+            if (isDbl) {
                 dblLiveCatalog = UnityCatalogPatcher.findLiveCatalogFile(filesDir);
                 File dblBundlesDir = new File(filesDir, "streamingassetbundles");
                 String[] bundleList = dblBundlesDir.isDirectory() ? dblBundlesDir.list() : null;
+                int bundleCount = bundleList != null ? bundleList.length : -1;
                 if (dblLiveCatalog == null || bundleList == null || bundleList.length == 0) {
-                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE";
+                    String diag = "catalog=" + (dblLiveCatalog != null
+                            ? ("as/" + dblLiveCatalog.getName() + "(" + dblLiveCatalog.length() + "B)")
+                            : ("NOT_FOUND:" + UnityCatalogPatcher.diagnoseLiveCatalogSearch(filesDir)))
+                            + "; bundlesCount=" + bundleCount;
+                    lastDblPatchTrace = diag;
+                    UnityCatalogPatcher.lastDblPatchTrace = diag;
+                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE|" + sanitizeDblTrace(diag);
+                }
+                origCatMd5 = UnityCatalogPatcher.computeFileDigestHex(dblLiveCatalog, "MD5");
+                origCatSha1 = UnityCatalogPatcher.computeFileDigestHex(dblLiveCatalog, "SHA-1");
+                origCatSha256 = UnityCatalogPatcher.computeFileDigestHex(dblLiveCatalog, "SHA-256");
+                int liveVer = UnityCatalogPatcher.readCatalogVersion(dblLiveCatalog);
+                dblTrace.append("liveCat=as/").append(dblLiveCatalog.getName())
+                        .append("(").append(dblLiveCatalog.length()).append("B,ver=").append(liveVer).append(")");
+
+                String[] langInfo = UnityCatalogPatcher.extractMasterLanguageLiveInfo(dblLiveCatalog);
+                if (langInfo != null && langInfo.length >= 2) {
+                    dblLangLiveRel = langInfo[1];
+                    File langBefore = new File(filesDir, dblLangLiveRel);
+                    dblTrace.append("; lang=").append(langInfo[0])
+                            .append("->").append(dblLangLiveRel)
+                            .append("(before=").append(langBefore.isFile() ? langBefore.length() + "B" : "MISSING").append(")");
+                } else {
+                    dblTrace.append("; lang=NOT_FOUND_IN_CATALOG");
                 }
             }
             if (stagingDir == null || !stagingDir.isDirectory()) {
@@ -725,14 +756,34 @@ public class ShellBridgeServer {
                             UnityCatalogPatcher.CatalogPatchResult res = UnityCatalogPatcher.patchLiveCatalogInPlace(
                                     liveBase, targetFile, overrides
                             );
+                            if (isDbl) {
+                                StringBuilder ovSb = new StringBuilder();
+                                for (Map.Entry<String, long[]> oe : overrides.entrySet()) {
+                                    if (ovSb.length() > 0) ovSb.append(",");
+                                    long[] v = oe.getValue();
+                                    ovSb.append(oe.getKey()).append("(sz=").append(v[0]).append(",crc=").append(v[1]).append(")");
+                                }
+                                dblTrace.append("; overrides=[").append(ovSb).append("]")
+                                        .append("; inPlace=").append(res.patchedInPlace)
+                                        .append("(").append(res.updatedEntries).append("/").append(res.totalCatalogEntries)
+                                        .append(": ").append(res.detail).append(")");
+                            }
                             if (res.patchedInPlace) {
                                 appliedInPlace = true;
                                 inPlaceCatalogCount = res.updatedEntries;
                             }
+                        } else if (isDbl) {
+                            dblTrace.append("; overrides=EMPTY(stagedCat=").append(stagedCatalogFiles.size())
+                                    .append(",stagedBun=").append(stagedNonCatalogUnityBundles.size()).append(")");
                         }
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
                         appliedInPlace = false;
+                        if (isDbl) {
+                            dblTrace.append("; inPlaceErr=").append(t.getClass().getSimpleName()).append(":").append(t.getMessage());
+                        }
                     }
+                } else if (isDbl && stagedCatalogFiles.contains(src)) {
+                    dblTrace.append("; catalogTargetMissing=").append(targetFile.getAbsolutePath());
                 }
 
                 if (!appliedInPlace) {
@@ -750,6 +801,16 @@ public class ShellBridgeServer {
                             }
                         }
                     }
+                    if (isDbl && stagedCatalogFiles.contains(src)) {
+                        dblTrace.append("; fallbackCopyCat(").append(targetFile.length()).append("B)");
+                    }
+                }
+
+                if (isDbl && stagedCatalogFiles.contains(src) && targetFile.isFile()) {
+                    String compNote = UnityCatalogPatcher.inspectAndUpdateCompanionHashes(
+                            targetFile, origCatMd5, origCatSha1, origCatSha256, origDir, filesDir
+                    );
+                    dblTrace.append("; ").append(compNote);
                 }
 
                 String finalSha256 = sha256Lower(targetFile);
@@ -789,12 +850,41 @@ public class ShellBridgeServer {
             }
             writeTextAtomically(manifestFile, serializeManifest(nextManifest));
 
+            String traceSuffix = "";
+            if (isDbl) {
+                if (!dblLangLiveRel.isEmpty()) {
+                    File langAfter = new File(filesDir, dblLangLiveRel);
+                    dblTrace.append("; langAfter=").append(langAfter.isFile() ? langAfter.length() + "B" : "MISSING");
+                }
+                if (stagedCatalogFiles.isEmpty()) {
+                    dblTrace.append("; noStagedCatalog");
+                    if (dblLiveCatalog != null && dblLiveCatalog.isFile()) {
+                        String compNote = UnityCatalogPatcher.inspectAndUpdateCompanionHashes(
+                                dblLiveCatalog, origCatMd5, origCatSha1, origCatSha256, origDir, filesDir
+                        );
+                        dblTrace.append("; ").append(compNote);
+                    }
+                }
+                String cleanTrace = sanitizeDblTrace(dblTrace.toString());
+                lastDblPatchTrace = cleanTrace;
+                UnityCatalogPatcher.lastDblPatchTrace = cleanTrace;
+                traceSuffix = "|dbl_trace=" + cleanTrace;
+            }
+
             return "OK|INSTALLED|" + nextManifest.patchVersion + "|" + nextManifest.entries.size()
                     + "|in_place=" + inPlaceCatalogCount + "|bd2_rows=" + bd2PatchedRows
-                    + "|bd2_font=" + (bd2FontRedirected ? "1" : "0");
+                    + "|bd2_font=" + (bd2FontRedirected ? "1" : "0")
+                    + traceSuffix;
         } catch (Throwable t) {
             return "ERR|" + t.getClass().getSimpleName() + ": " + t.getMessage();
         }
+    }
+
+    private static String sanitizeDblTrace(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "none";
+        }
+        return raw.replace('|', '/').replace('\n', ' ').replace('\r', ' ').trim();
     }
 
     public static String applyRestore(File hintDir, ProgressListener listener) {

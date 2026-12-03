@@ -38,6 +38,8 @@ import java.util.zip.CRC32;
  */
 public final class UnityCatalogPatcher {
 
+    public static volatile String lastDblPatchTrace = "لم يتم تشغيل التثبيت بعد";
+
     private static final int CHUNK_SIZE = 131072; // 128 KB UnityFS LZ4 chunks
     private static final byte[] CATALOG_ANCHOR = new byte[]{
             0x12, 0x00, 0x00, 0x00,
@@ -413,6 +415,199 @@ public final class UnityCatalogPatcher {
             }
         }
         return null;
+    }
+
+    /**
+     * يشخّص سبب عدم العثور على ملف الكتالوج الحي في مجلد as/ لعرضه في تقرير التشخيص.
+     */
+    public static String diagnoseLiveCatalogSearch(File filesDir) {
+        if (filesDir == null || !filesDir.isDirectory()) {
+            return "filesDir_missing";
+        }
+        File asDir = new File(filesDir, "as");
+        if (!asDir.isDirectory()) {
+            return "as_dir_missing";
+        }
+        File[] children = asDir.listFiles();
+        if (children == null || children.length == 0) {
+            return "as_dir_empty";
+        }
+        StringBuilder sample = new StringBuilder();
+        int shown = 0;
+        for (File f : children) {
+            if (f != null && f.isFile() && shown < 4) {
+                if (shown > 0) sample.append(",");
+                sample.append(f.getName()).append("(").append(f.length()).append("B)");
+                shown++;
+            }
+        }
+        return "no_catalog_header_in_" + children.length + "_files[" + sample + "]";
+    }
+
+    /**
+     * يستخرج اسم الهاش الحي لحزمة masterlanguagedata.eng من داخل ملف الكتالوج الحي.
+     * يعيد مصفوفة من عنصرين: [liveBundleName, liveRelPath] مثل
+     * ["languagedata/asset/masterlanguagedata.eng", "streamingassetbundles/<sha1>"] أو null إذا لم يُعثر عليه.
+     */
+    public static String[] extractMasterLanguageLiveInfo(File liveCatalogFile) {
+        if (liveCatalogFile == null || !liveCatalogFile.isFile()) {
+            return null;
+        }
+        List<String> names = readCatalogBundleNames(liveCatalogFile);
+        for (String n : names) {
+            if (n != null && n.toLowerCase(Locale.US).endsWith("masterlanguagedata.eng")) {
+                String rel = computeDblBundleRelPath(n);
+                return new String[]{n, rel};
+            }
+        }
+        return null;
+    }
+
+    /**
+     * يحسب بصمة الملف (MD5 / SHA-1 / SHA-256) بصيغة Hex أحرف صغيرة.
+     */
+    public static String computeFileDigestHex(File file, String algorithm) {
+        if (file == null || !file.isFile()) {
+            return "";
+        }
+        try (FileInputStream in = new FileInputStream(file)) {
+            MessageDigest md = MessageDigest.getInstance(algorithm);
+            byte[] buf = new byte[16384];
+            int r;
+            while ((r = in.read(buf)) > 0) {
+                md.update(buf, 0, r);
+            }
+            byte[] dig = md.digest();
+            StringBuilder sb = new StringBuilder(dig.length * 2);
+            for (byte b : dig) {
+                sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
+     * يفحص مجلد as/ بحثاً عن أي ملف بصمة مرافق للكتالوج (مثل .hash أو .md5 أو .sha1 أو .sha256)
+     * يسبب إعادة تحميل الكتالوج الأصلي من السيرفر عند تشغيل اللعبة، ويحدّثه بالبصمة الجديدة إن وُجد.
+     */
+    public static String inspectAndUpdateCompanionHashes(
+            File liveCatalogFile,
+            String origMd5,
+            String origSha1,
+            String origSha256,
+            File origBackupDir,
+            File filesDir
+    ) {
+        if (liveCatalogFile == null || !liveCatalogFile.isFile()) {
+            return "companion=skipped(no_catalog)";
+        }
+        File asDir = liveCatalogFile.getParentFile();
+        if (asDir == null || !asDir.isDirectory()) {
+            return "companion=skipped(no_as_dir)";
+        }
+        File[] children = asDir.listFiles();
+        if (children == null || children.length == 0) {
+            return "companion=none";
+        }
+
+        String newMd5 = computeFileDigestHex(liveCatalogFile, "MD5");
+        String newSha1 = computeFileDigestHex(liveCatalogFile, "SHA-1");
+        String newSha256 = computeFileDigestHex(liveCatalogFile, "SHA-256");
+        String catName = liveCatalogFile.getName();
+
+        List<String> notes = new ArrayList<>();
+        for (File f : children) {
+            if (f == null || !f.isFile() || f.equals(liveCatalogFile)) {
+                continue;
+            }
+            String fname = f.getName();
+            String lower = fname.toLowerCase(Locale.US);
+            boolean looksLikeHashFile = fname.startsWith(catName)
+                    || lower.endsWith(".hash")
+                    || lower.endsWith(".md5")
+                    || lower.endsWith(".sha1")
+                    || lower.endsWith(".sha256")
+                    || lower.endsWith(".crc");
+            if (!looksLikeHashFile && f.length() > 512) {
+                continue;
+            }
+            if (f.length() == 0 || f.length() > 8192) {
+                if (looksLikeHashFile) {
+                    notes.add("skip_size:" + fname + "(" + f.length() + "B)");
+                }
+                continue;
+            }
+            try {
+                byte[] raw = readAllBytes(f);
+                String text = new String(raw, StandardCharsets.UTF_8);
+                String updated = replaceHexIgnoreCase(text, origMd5, newMd5);
+                if (updated == null) {
+                    updated = replaceHexIgnoreCase(text, origSha1, newSha1);
+                }
+                if (updated == null) {
+                    updated = replaceHexIgnoreCase(text, origSha256, newSha256);
+                }
+                if (updated == null && looksLikeHashFile) {
+                    String trimmed = text.trim();
+                    if (trimmed.matches("^[0-9a-fA-F]{32}$") && !newMd5.isEmpty()) {
+                        updated = text.replace(trimmed, isUpperHex(trimmed) ? newMd5.toUpperCase(Locale.US) : newMd5);
+                    } else if (trimmed.matches("^[0-9a-fA-F]{40}$") && !newSha1.isEmpty()) {
+                        updated = text.replace(trimmed, isUpperHex(trimmed) ? newSha1.toUpperCase(Locale.US) : newSha1);
+                    } else if (trimmed.matches("^[0-9a-fA-F]{64}$") && !newSha256.isEmpty()) {
+                        updated = text.replace(trimmed, isUpperHex(trimmed) ? newSha256.toUpperCase(Locale.US) : newSha256);
+                    }
+                }
+                if (updated != null && !updated.equals(text)) {
+                    if (origBackupDir != null && filesDir != null) {
+                        try {
+                            String rel = "as/" + fname;
+                            File bak = new File(origBackupDir, rel);
+                            if (!bak.isFile()) {
+                                File p = bak.getParentFile();
+                                if (p != null && !p.exists()) p.mkdirs();
+                                writeAtomically(bak, raw);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    writeAtomically(f, updated.getBytes(StandardCharsets.UTF_8));
+                    notes.add("updated:" + fname);
+                } else if (looksLikeHashFile) {
+                    notes.add("unmatched:" + fname + "(" + f.length() + "B)");
+                }
+            } catch (Throwable t) {
+                if (looksLikeHashFile) {
+                    notes.add("err:" + fname);
+                }
+            }
+        }
+        return notes.isEmpty() ? "companion=none_in_as(" + children.length + "_files)" : "companion=" + String.join(",", notes);
+    }
+
+    private static String replaceHexIgnoreCase(String text, String oldHex, String newHex) {
+        if (text == null || oldHex == null || oldHex.isEmpty() || newHex == null || newHex.isEmpty()) {
+            return null;
+        }
+        String lowerText = text.toLowerCase(Locale.US);
+        String lowerOld = oldHex.toLowerCase(Locale.US);
+        int idx = lowerText.indexOf(lowerOld);
+        if (idx < 0) {
+            return null;
+        }
+        String matchedSlice = text.substring(idx, idx + oldHex.length());
+        String replacement = isUpperHex(matchedSlice) ? newHex.toUpperCase(Locale.US) : newHex;
+        return text.substring(0, idx) + replacement + text.substring(idx + oldHex.length());
+    }
+
+    private static boolean isUpperHex(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 'A' && c <= 'F') return true;
+            if (c >= 'a' && c <= 'f') return false;
+        }
+        return false;
     }
 
     /**

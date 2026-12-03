@@ -194,6 +194,7 @@ public class MainActivity extends Activity {
     private String lastRenderedShotsSignature = "";
     private String lastHeroBadgeSessionGameId = "";
     private volatile String lastRecordedError = "لا يوجد";
+    public static volatile String lastDblPatchTrace = "لم يتم تشغيل التثبيت بعد";
 
     // مشغّل الفيديو المحلي الخفيف (TextureView + MediaPlayer)
     private static final float PROMO_FADE_DURATION_MS = 5000f;
@@ -5058,6 +5059,11 @@ public class MainActivity extends Activity {
         }
 
         if (result != null && result.contains("NEEDS_INTERNAL_OTA_UPDATE")) {
+            String[] otaParts = result.split("\\|", 3);
+            if (otaParts.length >= 3 && !otaParts[2].trim().isEmpty()) {
+                lastDblPatchTrace = "NEEDS_INTERNAL_OTA_UPDATE: " + otaParts[2].trim();
+                ShellBridgeServer.lastDblPatchTrace = lastDblPatchTrace;
+            }
             final String otaMsg = "افتح اللعبة أولاً لإكمال تحميل التحديث الداخلي، ثم اضغط تثبيت التعريب";
             mainHandler.post(() -> {
                 tvHeadlineStatus.setText("بانتظار تحميل التحديث الداخلي للعبة");
@@ -5094,6 +5100,13 @@ public class MainActivity extends Activity {
                 }
             } else if ("bd2_font=1".equals(p)) {
                 bd2FontNote = " • خط عربي مفعّل";
+            } else if (p != null && p.startsWith("dbl_trace=")) {
+                String tr = p.substring("dbl_trace=".length()).trim();
+                if (!tr.isEmpty()) {
+                    lastDblPatchTrace = tr;
+                    ShellBridgeServer.lastDblPatchTrace = tr;
+                    UnityCatalogPatcher.lastDblPatchTrace = tr;
+                }
             }
         }
         updateProgress(100, "اكتمل تثبيت تعريب R.D.AV بنجاح (" + fileCount + " ملف" + bd2RowsNote + bd2FontNote + ") مع حفظ النسخة الاحتياطية ✓");
@@ -6196,6 +6209,7 @@ public class MainActivity extends Activity {
                 + "Installed Version: " + installedVer + "\n"
                 + "Target Version   : " + targetVer + "\n"
                 + "Last Error       : " + lastRecordedError + "\n"
+                + "DBL Patch Trace  : " + lastDblPatchTrace + "\n"
                 + "```";
 
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
