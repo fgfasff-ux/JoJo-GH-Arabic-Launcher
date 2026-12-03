@@ -6046,16 +6046,23 @@ public class MainActivity extends Activity {
         String deviceModel = (Build.MANUFACTURER + " " + Build.MODEL).trim();
         String androidVer = "Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")";
 
+        GameProfile prof = activeProfile != null ? activeProfile : GameProfileRegistry.getDefaultProfile();
+
+        boolean shizukuReady = false;
+        try {
+            shizukuReady = Shizuku.pingBinder()
+                    && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable ignored) {
+        }
+
         String permMode;
-        if (isShizukuReady()) {
+        if (shizukuReady) {
             permMode = "Shizuku متصل";
-        } else if (SafHelper.hasSavedTreeUri(this)) {
+        } else if (SafHelper.findGrantedTreeUri(this, prof.packageName) != null) {
             permMode = "SAF (Storage Access Framework)";
         } else {
             permMode = "غير متاح";
         }
-
-        GameProfile prof = activeProfile != null ? activeProfile : GameProfileRegistry.getDefaultProfile();
         String installedVer = "غير مثبتة";
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(prof.packageName, 0);
