@@ -502,17 +502,19 @@ public final class SafHelper {
             if (!isGameInitializedSaf(context, treeUri, filesDocId)) {
                 return "ERR|NEEDS_FIRST_LAUNCH";
             }
+            boolean isDbl = "com.bandainamcoent.dblegends_ww".equals(targetPackage != null ? targetPackage.trim() : "");
             File dblLiveCatalogTmp = null;
             String dblLiveCatalogName = null;
-            if ("com.bandainamcoent.dblegends_ww".equals(targetPackage != null ? targetPackage.trim() : "")) {
+            String dblLangLiveRel = "";
+            StringBuilder dblTrace = new StringBuilder();
+            if (isDbl) {
                 List<String> asNames = listChildDocNames(context, treeUri, filesDocId + "/as");
                 List<String> sabNames = listChildDocNames(context, treeUri, filesDocId + "/streamingassetbundles");
                 if (asNames.isEmpty() || sabNames.isEmpty()) {
-                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE";
-                }
-                String defCat = "88856e7ceebe5d6d518bd89010cb17f16a36a5ab";
-                if (asNames.remove(defCat)) {
-                    asNames.add(0, defCat);
+                    String diag = "saf_asCount=" + asNames.size() + "; saf_sabCount=" + sabNames.size();
+                    UnityCatalogPatcher.lastDblPatchTrace = diag;
+                    ShellBridgeServer.lastDblPatchTrace = diag;
+                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE|TRACE|" + diag;
                 }
                 for (String cand : asNames) {
                     File tmp = new File(context.getCacheDir(), "saf_probe_" + cand);
@@ -528,7 +530,23 @@ public final class SafHelper {
                     tmp.delete();
                 }
                 if (dblLiveCatalogTmp == null) {
-                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE";
+                    String diag = "saf_no_catalog_in_" + asNames.size() + "_as_files; saf_sabCount=" + sabNames.size();
+                    UnityCatalogPatcher.lastDblPatchTrace = diag;
+                    ShellBridgeServer.lastDblPatchTrace = diag;
+                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE|TRACE|" + diag;
+                }
+                int liveVer = UnityCatalogPatcher.readCatalogVersion(dblLiveCatalogTmp);
+                dblTrace.append("saf_liveCat=as/").append(dblLiveCatalogName)
+                        .append("(").append(dblLiveCatalogTmp.length()).append("B,ver=").append(liveVer).append(")");
+                String[] langInfo = UnityCatalogPatcher.extractMasterLanguageLiveInfo(dblLiveCatalogTmp);
+                if (langInfo != null && langInfo.length >= 2) {
+                    dblLangLiveRel = langInfo[1];
+                    boolean langInSab = docExists(context, treeUri, filesDocId + "/" + dblLangLiveRel);
+                    dblTrace.append("; lang=").append(langInfo[0])
+                            .append("->").append(dblLangLiveRel)
+                            .append("(before=").append(langInSab ? "EXISTS" : "MISSING").append(")");
+                } else {
+                    dblTrace.append("; lang=NOT_FOUND_IN_CATALOG");
                 }
             }
             if (stagingDir == null || !stagingDir.isDirectory()) {
@@ -708,14 +726,25 @@ public final class SafHelper {
                             UnityCatalogPatcher.CatalogPatchResult catRes = UnityCatalogPatcher.patchLiveCatalogInPlace(
                                     liveBase, tmpOut, overrides
                             );
+                            if (isDbl) {
+                                dblTrace.append("; overrides=").append(overrides.size())
+                                        .append("; inPlace=").append(catRes.patchedInPlace)
+                                        .append("(").append(catRes.updatedEntries).append("/").append(catRes.totalCatalogEntries)
+                                        .append(": ").append(catRes.detail).append(")");
+                            }
                             if (catRes.patchedInPlace && tmpOut.isFile()) {
                                 copyLocalFileToSaf(context, treeUri, tmpOut, targetDocId);
                                 patchedFileLen = tmpOut.length();
                                 appliedInPlace = true;
                             }
+                        } else if (isDbl) {
+                            dblTrace.append("; overrides=EMPTY");
                         }
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
                         appliedInPlace = false;
+                        if (isDbl) {
+                            dblTrace.append("; inPlaceErr=").append(t.getClass().getSimpleName()).append(":").append(t.getMessage());
+                        }
                     } finally {
                         tmpLive.delete();
                         tmpBak.delete();
@@ -765,8 +794,21 @@ public final class SafHelper {
             writeBytesToSaf(context, treeUri, manifestDocId,
                     ShellBridgeServer.serializeManifest(nextManifest).getBytes(StandardCharsets.UTF_8));
 
+            String traceSuffix = "";
+            if (isDbl) {
+                if (!dblLangLiveRel.isEmpty()) {
+                    boolean langAfter = docExists(context, treeUri, filesDocId + "/" + dblLangLiveRel);
+                    dblTrace.append("; langAfter=").append(langAfter ? "EXISTS" : "MISSING");
+                }
+                String cleanTrace = dblTrace.toString().replace('|', '/').replace('\n', ' ').replace('\r', ' ').trim();
+                UnityCatalogPatcher.lastDblPatchTrace = cleanTrace;
+                ShellBridgeServer.lastDblPatchTrace = cleanTrace;
+                traceSuffix = "|TRACE|" + cleanTrace;
+            }
+
             return "OK|INSTALLED|" + nextManifest.patchVersion + "|" + nextManifest.entries.size()
-                    + "|bd2_rows=" + bd2PatchedRows + "|bd2_font=" + (bd2FontRedirected ? "1" : "0");
+                    + "|bd2_rows=" + bd2PatchedRows + "|bd2_font=" + (bd2FontRedirected ? "1" : "0")
+                    + traceSuffix;
         } catch (Throwable t) {
             return "ERR|" + t.getClass().getSimpleName() + ": " + t.getMessage();
         }
