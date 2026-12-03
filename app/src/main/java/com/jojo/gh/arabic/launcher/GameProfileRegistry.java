@@ -387,6 +387,7 @@ public final class GameProfileRegistry {
                 }
                 String iconUrl = obj.optString("icon_url", "").trim();
                 String bannerUrl = obj.optString("banner_url", "").trim();
+                boolean strictVersionLock = obj.optBoolean("strict_version_lock", base != null && base.strictVersionLock);
 
                 int accentColor = parseColorOrDefault(
                         obj.optString("accent_color", ""),
@@ -429,7 +430,8 @@ public final class GameProfileRegistry {
                         base != null ? base.defaultScreenshotsHash : "",
                         iconUrl,
                         bannerUrl,
-                        status.isEmpty() ? (comingSoon ? "coming_soon" : "active") : status
+                        status.isEmpty() ? (comingSoon ? "coming_soon" : "active") : status,
+                        strictVersionLock
                 ));
             }
 

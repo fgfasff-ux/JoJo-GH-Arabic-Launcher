@@ -122,9 +122,11 @@ public class MainActivity extends Activity {
         final boolean otaAutoSynced;
         final String reason;
         final String otaDetail;
+        final boolean softVersionWarning;
+        final String softWarningDetail;
 
         SafetyCheckResult(boolean safe, boolean hasBackup, String reason) {
-            this(safe, hasBackup, false, false, reason, "");
+            this(safe, hasBackup, false, false, reason, "", false, "");
         }
 
         SafetyCheckResult(
@@ -135,12 +137,27 @@ public class MainActivity extends Activity {
                 String reason,
                 String otaDetail
         ) {
+            this(safe, hasBackup, otaSyncNeeded, otaAutoSynced, reason, otaDetail, false, "");
+        }
+
+        SafetyCheckResult(
+                boolean safe,
+                boolean hasBackup,
+                boolean otaSyncNeeded,
+                boolean otaAutoSynced,
+                String reason,
+                String otaDetail,
+                boolean softVersionWarning,
+                String softWarningDetail
+        ) {
             this.safe = safe;
             this.hasBackup = hasBackup;
             this.otaSyncNeeded = otaSyncNeeded;
             this.otaAutoSynced = otaAutoSynced;
             this.reason = reason != null ? reason : "";
             this.otaDetail = otaDetail != null ? otaDetail : "";
+            this.softVersionWarning = softVersionWarning;
+            this.softWarningDetail = softWarningDetail != null ? softWarningDetail : "";
         }
     }
 
@@ -3764,6 +3781,56 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static int extractMajorVersion(String versionName) {
+        if (versionName == null) {
+            return -1;
+        }
+        String norm = normalizeVersionName(versionName);
+        if (norm.isEmpty()) {
+            return -1;
+        }
+        String[] parts = norm.split("[.\\-_]");
+        if (parts.length == 0 || parts[0].isEmpty()) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(parts[0].replaceAll("[^0-9]", ""));
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private static int compareVersionNames(String a, String b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) {
+            return 0;
+        }
+        String[] pa = a.split("[.\\-_]");
+        String[] pb = b.split("[.\\-_]");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {
+            int va = 0;
+            int vb = 0;
+            if (i < pa.length) {
+                try {
+                    String d = pa[i].replaceAll("[^0-9]", "");
+                    if (!d.isEmpty()) va = Integer.parseInt(d);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (i < pb.length) {
+                try {
+                    String d = pb[i].replaceAll("[^0-9]", "");
+                    if (!d.isEmpty()) vb = Integer.parseInt(d);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (va != vb) {
+                return Integer.compare(va, vb);
+            }
+        }
+        return 0;
+    }
+
     private SafetyCheckResult evaluateSafetyGuardSync(
             AccessMode mode,
             PatchManifest manifestOpt,
@@ -3798,20 +3865,36 @@ public class MainActivity extends Activity {
 
         boolean dataHasBackup = false;
         String apkMismatchReason = null;
+        boolean softVersionWarning = false;
+        String softWarningDetail = "";
+        boolean strictLock = activeProfile != null && activeProfile.strictVersionLock;
 
-        // 1) بوابة القفل الصارم (APK Version & Signature Gate):
-        // يرتبط الحظر الصارم فقط بتغيّر versionCode أو versionName أو توقيع الـ APK المثبت في النظام!
-        if (installedVc > 0 && targetVc > 0 && installedVc != targetVc) {
-            apkMismatchReason = "إصدار اللعبة المثبّت (v" + (installedVerName != null ? installedVerName : "?")
-                    + " / code=" + installedVc + ") يختلف عن الإصدار المدعوم للتعريب (v"
-                    + targetVerName
-                    + " / code=" + targetVc + ").";
-        } else {
-            String normInst = normalizeVersionName(installedVerName);
-            String normTarget = normalizeVersionName(targetVerName);
-            if (!normInst.isEmpty() && !normTarget.isEmpty() && !normInst.equalsIgnoreCase(normTarget)) {
-                apkMismatchReason = "رقم إصدار اللعبة المثبّت (v" + normInst
-                        + ") يختلف عن الإصدار المدعوم للتعريب (v" + normTarget + ").";
+        // 1) بوابة التحقق الهجين من الإصدار (Strict Lock vs Soft Warning):
+        String normInst = normalizeVersionName(installedVerName);
+        String normTarget = normalizeVersionName(targetVerName);
+        boolean vcDiffers = (installedVc > 0 && targetVc > 0 && installedVc != targetVc);
+        boolean verNameDiffers = (!normInst.isEmpty() && !normTarget.isEmpty() && !normInst.equalsIgnoreCase(normTarget));
+
+        if (vcDiffers || verNameDiffers) {
+            int instMajor = extractMajorVersion(installedVerName);
+            int targetMajor = extractMajorVersion(targetVerName);
+            boolean majorMismatch = (instMajor >= 0 && targetMajor >= 0 && instMajor != targetMajor);
+            boolean isInstalledNewer = (installedVc > 0 && targetVc > 0 && installedVc > targetVc)
+                    || compareVersionNames(normInst, normTarget) > 0;
+
+            if (strictLock || majorMismatch) {
+                if (vcDiffers) {
+                    apkMismatchReason = "إصدار اللعبة المثبّت (v" + (installedVerName != null ? installedVerName : "?")
+                            + " / code=" + installedVc + ") يختلف عن الإصدار المدعوم للتعريب (v"
+                            + targetVerName
+                            + " / code=" + targetVc + ").";
+                } else {
+                    apkMismatchReason = "رقم إصدار اللعبة المثبّت (v" + normInst
+                            + ") يختلف عن الإصدار المدعوم للتعريب (v" + normTarget + ").";
+                }
+            } else if (isInstalledNewer) {
+                softVersionWarning = true;
+                softWarningDetail = "يتوفر تحديث جديد للعبة — التعريب الحالي يعمل بأمان للنصوص السابقة، وجارٍ تعريب الإضافات الجديدة";
             }
         }
 
@@ -3869,7 +3952,7 @@ public class MainActivity extends Activity {
                 isPatchCurrentlyInstalled = false;
                 installedPatchVersion = "";
             }
-            return new SafetyCheckResult(false, dataHasBackup, false, false, apkMismatchReason, "");
+            return new SafetyCheckResult(false, dataHasBackup, false, false, apkMismatchReason, "", false, "");
         }
 
         // إذا بقي الـ APK مطابقاً 100% لكن تغيّرت ملفات Android/data بسبب تحديث داخلي (OTA Hotfix):
@@ -3878,13 +3961,13 @@ public class MainActivity extends Activity {
             if (allowAutoAction && isReadyAccessMode(mode) && hasMatchingLocalPatchCache(activeId, installedVc)) {
                 boolean synced = autoReapplyCachedPatchSync(mode, activeId);
                 if (synced) {
-                    return new SafetyCheckResult(true, true, false, true, "", otaDetail);
+                    return new SafetyCheckResult(true, true, false, true, "", otaDetail, softVersionWarning, softWarningDetail);
                 }
             }
-            return new SafetyCheckResult(true, dataHasBackup, true, false, "", otaDetail);
+            return new SafetyCheckResult(true, dataHasBackup, true, false, "", otaDetail, softVersionWarning, softWarningDetail);
         }
 
-        return new SafetyCheckResult(true, dataHasBackup, false, false, "", "");
+        return new SafetyCheckResult(true, dataHasBackup, false, false, "", "", softVersionWarning, softWarningDetail);
     }
 
     private void showSafetyGuardAlertDialog(String technicalReason) {
@@ -4201,6 +4284,14 @@ public class MainActivity extends Activity {
                         tvStatusText.setText("نسخة الـ APK متوافقة 100%. اضغط «تحديث أونلاين» أو «تثبيت» لمزامنة التعريب مع الملفات الجديدة وحفظ نسخة احتياطية محدّثة.");
                         progressBar.setProgress(85);
                         tvProgressPercent.setText("مزامنة");
+                    } else if (fSafety.softVersionWarning) {
+                        tvHeadlineStatus.setText("⚠  " + fSafety.softWarningDetail);
+                        tvHeadlineStatus.setTextColor(LauncherConfig.COL_WARN);
+                        tvStatusText.setText(fPatchInstalled
+                                ? "التعريب مثبّت ويعمل بأمان على التحديث الحالي ضمن نفس الإصدار الرئيسي."
+                                : "يمكنك التثبيت الآن بأمان — التعريب متوافق مع النصوص السابقة وجارٍ تحديث الإضافات الجديدة.");
+                        progressBar.setProgress(fPatchInstalled ? 100 : (accessOk ? 75 : 50));
+                        tvProgressPercent.setText(fPatchInstalled ? "100%" : (accessOk ? "75%" : "50%"));
                     } else if (fPatchInstalled) {
                         tvHeadlineStatus.setText("التعريب مثبّت وسليم ✓");
                         tvHeadlineStatus.setTextColor(LauncherConfig.COL_SUCCESS);
@@ -4242,6 +4333,9 @@ public class MainActivity extends Activity {
                 } else if (fSafety.otaSyncNeeded) {
                     tvSafetyBadge.setText("مزامنة OTA متاحة");
                     setBadgeStyle(tvSafetyBadge, Color.parseColor("#0D2F45"), LauncherConfig.COL_CYAN);
+                } else if (fSafety.softVersionWarning) {
+                    tvSafetyBadge.setText("تحديث أحدث (آمن) ⚠");
+                    setBadgeStyle(tvSafetyBadge, Color.parseColor("#3D2A0D"), LauncherConfig.COL_WARN);
                 } else if (fSafety.safe) {
                     tvSafetyBadge.setText("متوافق وآمن ✓");
                     setBadgeStyle(tvSafetyBadge, Color.parseColor("#113826"), LauncherConfig.COL_SUCCESS);

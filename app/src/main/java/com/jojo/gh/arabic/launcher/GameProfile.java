@@ -41,6 +41,7 @@ public final class GameProfile {
     public final String iconUrl;
     public final String bannerUrl;
     public final String catalogStatus;
+    public final boolean strictVersionLock;
 
     public GameProfile(
             String id,
@@ -157,6 +158,52 @@ public final class GameProfile {
             String bannerUrl,
             String catalogStatus
     ) {
+        this(
+                id, title, arabicTitle, subtitle, packageName, accentColor, secondaryColor,
+                iconRes, bannerRes, promoVideoRes, githubRepo, manifestUrl, betaManifestUrl,
+                patchStrategy, targetGameVersionName, targetGameVersionCode, patchVersionLabel,
+                comingSoon, statLines, statScope, statCompat, statSafety,
+                defaultStoreDeveloper, defaultStoreScore, defaultStoreInstalls, defaultStoreSummary,
+                defaultTranslatedStrings, defaultScreenshotsUrls, defaultScreenshotsHash,
+                iconUrl, bannerUrl, catalogStatus, false
+        );
+    }
+
+    public GameProfile(
+            String id,
+            String title,
+            String arabicTitle,
+            String subtitle,
+            String packageName,
+            int accentColor,
+            int secondaryColor,
+            int iconRes,
+            int bannerRes,
+            int promoVideoRes,
+            String githubRepo,
+            String manifestUrl,
+            String betaManifestUrl,
+            PatchStrategy patchStrategy,
+            String targetGameVersionName,
+            long targetGameVersionCode,
+            String patchVersionLabel,
+            boolean comingSoon,
+            String statLines,
+            String statScope,
+            String statCompat,
+            String statSafety,
+            String defaultStoreDeveloper,
+            String defaultStoreScore,
+            String defaultStoreInstalls,
+            String defaultStoreSummary,
+            int defaultTranslatedStrings,
+            List<String> defaultScreenshotsUrls,
+            String defaultScreenshotsHash,
+            String iconUrl,
+            String bannerUrl,
+            String catalogStatus,
+            boolean strictVersionLock
+    ) {
         this.id = id;
         this.title = title;
         this.arabicTitle = arabicTitle;
@@ -197,6 +244,7 @@ public final class GameProfile {
         this.iconUrl = iconUrl != null ? iconUrl.trim() : "";
         this.bannerUrl = bannerUrl != null ? bannerUrl.trim() : "";
         this.catalogStatus = catalogStatus != null ? catalogStatus.trim() : (comingSoon ? "coming_soon" : "active");
+        this.strictVersionLock = strictVersionLock;
     }
 
     public boolean hasOnlineConfig() {
