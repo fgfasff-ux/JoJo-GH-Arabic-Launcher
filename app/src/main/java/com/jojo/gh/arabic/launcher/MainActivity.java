@@ -176,6 +176,7 @@ public class MainActivity extends Activity {
     private String lastHomeRenderSignature = "";
     private String lastRenderedShotsSignature = "";
     private String lastHeroBadgeSessionGameId = "";
+    private volatile String lastRecordedError = "لا يوجد";
 
     // مشغّل الفيديو المحلي الخفيف (TextureView + MediaPlayer)
     private static final float PROMO_FADE_DURATION_MS = 5000f;
@@ -238,6 +239,7 @@ public class MainActivity extends Activity {
     private Button btnLaunchGame;
     private View btnRestore;
     private View btnFeedback;
+    private View btnCopyDiagReport;
     private ImageView ivHubLogo;
     private ImageView ivHubPoster;
     private LinearLayout hubRemoteSecurityBanner;
@@ -362,6 +364,9 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(LauncherConfig.COL_BG_BOTTOM);
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
+        GameProfileRegistry.initFromCache(this);
+        activeProfile = GameProfileRegistry.findById(activeProfile != null ? activeProfile.id : null);
+
         bridgeAuthToken = loadOrCreateBridgeToken();
         SafHelper.cleanupInvalidTreePermissions(this);
         loadFonts();
@@ -388,6 +393,15 @@ public class MainActivity extends Activity {
         if (activeProfile.hasOnlineConfig()) {
             checkOnlineUpdateAsync(false);
         }
+
+        GameProfileRegistry.refreshFromCloudAsync(this, () -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            activeProfile = GameProfileRegistry.findById(activeProfile != null ? activeProfile.id : null);
+            lastHomeRenderSignature = "";
+            refreshHomeCards();
+        });
     }
 
     @Override
@@ -1113,8 +1127,12 @@ public class MainActivity extends Activity {
         Bitmap cachedBanner = accessible ? GameIconCache.loadCachedBannerBitmap(this, profile.id) : null;
         if (cachedBanner != null) {
             ivArt.setImageBitmap(cachedBanner);
+        } else if (profile.bannerRes != 0) {
+            ivArt.setImageResource(profile.bannerRes);
+        } else if (profile.iconRes != 0) {
+            ivArt.setImageResource(profile.iconRes);
         } else {
-            ivArt.setImageResource(profile.bannerRes != 0 ? profile.bannerRes : profile.iconRes);
+            ivArt.setImageResource(R.drawable.bg_promo_poster);
         }
         ivArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
         inner.addView(ivArt, new FrameLayout.LayoutParams(
@@ -2089,6 +2107,21 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rowToolsLp.bottomMargin = dp(9);
         root.addView(rowTools, rowToolsLp);
+
+        // 3.5 زر «نسخ تقرير التشخيص» بضغطة واحدة لديسكورد الدعم
+        btnCopyDiagReport = makeIconButton(
+                "نسخ تقرير التشخيص",
+                R.drawable.ic_shield_check,
+                Color.parseColor("#111827"),
+                Color.parseColor("#E2E8F0"),
+                Color.parseColor("#64748B"),
+                12.2f
+        );
+        btnCopyDiagReport.setOnClickListener(v -> copyDiagnosticReportToClipboard());
+        LinearLayout.LayoutParams diagCopyLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
+        diagCopyLp.bottomMargin = dp(9);
+        root.addView(btnCopyDiagReport, diagCopyLp);
 
         // 4. زر «💬 اقتراح أو الإبلاغ عن مشكلة» (ثيم أزرق سماوي داكن #0E2233 وحدود #38BDF8)
         btnFeedback = makeIconButton(
@@ -3093,7 +3126,7 @@ public class MainActivity extends Activity {
             if (cached != null) {
                 ivHubLogo.setImageBitmap(cached);
             } else {
-                ivHubLogo.setImageResource(activeProfile.iconRes);
+                ivHubLogo.setImageResource(activeProfile.iconRes != 0 ? activeProfile.iconRes : R.drawable.ic_launcher);
             }
         }
 
@@ -6000,12 +6033,63 @@ public class MainActivity extends Activity {
     }
 
     private void showErrorState(String msg) {
+        lastRecordedError = (msg != null && !msg.trim().isEmpty()) ? msg.trim() : "خطأ غير معروف";
         mainHandler.post(() -> {
             tvHeadlineStatus.setText("تنبيه أثناء العملية");
             tvHeadlineStatus.setTextColor(LauncherConfig.COL_WARN);
             tvStatusText.setText(msg);
             tvProgressPercent.setText("تنبيه");
         });
+    }
+
+    private void copyDiagnosticReportToClipboard() {
+        String deviceModel = (Build.MANUFACTURER + " " + Build.MODEL).trim();
+        String androidVer = "Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")";
+
+        String permMode;
+        if (isShizukuReady()) {
+            permMode = "Shizuku متصل";
+        } else if (SafHelper.hasSavedTreeUri(this)) {
+            permMode = "SAF (Storage Access Framework)";
+        } else {
+            permMode = "غير متاح";
+        }
+
+        GameProfile prof = activeProfile != null ? activeProfile : GameProfileRegistry.getDefaultProfile();
+        String installedVer = "غير مثبتة";
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(prof.packageName, 0);
+            if (pi != null) {
+                long vc = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+                installedVer = (pi.versionName != null ? pi.versionName : "?") + " (code " + vc + ")";
+            }
+        } catch (Throwable ignored) {
+        }
+
+        String targetVer = (!prof.targetGameVersionName.isEmpty() ? prof.targetGameVersionName : "?")
+                + " (code " + prof.targetGameVersionCode + ")";
+
+        String report = "```text\n"
+                + "=== RDAV Launcher Diagnostic Report ===\n"
+                + "Launcher Version : v" + LauncherConfig.APP_VERSION + "\n"
+                + "Device Model     : " + deviceModel + "\n"
+                + "Android OS       : " + androidVer + "\n"
+                + "Permission Mode  : " + permMode + "\n"
+                + "Selected Game    : " + prof.title + " [" + prof.id + "]\n"
+                + "Package Name     : " + prof.packageName + "\n"
+                + "Strategy         : " + prof.patchStrategy.code + "\n"
+                + "Installed Version: " + installedVer + "\n"
+                + "Target Version   : " + targetVer + "\n"
+                + "Last Error       : " + lastRecordedError + "\n"
+                + "```";
+
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("RDAV Diagnostic Report", report));
+            Toast.makeText(this, "تم نسخ تقرير التشخيص إلى الحافظة — الصقه في ديسكورد الدعم", Toast.LENGTH_LONG).show();
+        } else {
+            Toast.makeText(this, "تعذر الوصول إلى الحافظة", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void setBusyUi(boolean busy, String statusMsg, int percent) {

@@ -1,24 +1,140 @@
 package com.jojo.gh.arabic.launcher;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.os.Handler;
+import android.os.Looper;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * سجل ملفات تعريف الألعاب المدعومة والقادمة في منصة R.D.AV Multi-Game Localization Hub.
+ * يدعم السجل السحابي الهجين:
+ *   1. جلب أحدث نسخة من catalog.json من GitHub Raw في الخلفية.
+ *   2. حفظ نسخة كاش محلية في SharedPreferences للعمل بدون إنترنت.
+ *   3. الاحتفاظ بالقائمة المدمجة كـ Fallback نهائي.
  */
 public final class GameProfileRegistry {
 
+    private static final String PREFS_CLOUD_CATALOG = "rdav_cloud_catalog_prefs";
+    private static final String KEY_CATALOG_JSON = "catalog_json";
+    private static final ExecutorService CATALOG_EXECUTOR = Executors.newSingleThreadExecutor();
+
     private static List<GameProfile> cachedProfiles;
+    private static List<GameProfile> hardcodedFallback;
 
     private GameProfileRegistry() {
     }
 
+    public static String getCloudCatalogUrl() {
+        String repo = SecretVault.githubRepo();
+        if (repo == null || repo.trim().isEmpty()) {
+            repo = "fgfasff-ux/JoJo-GH-Arabic-Launcher";
+        }
+        return "https://raw.githubusercontent.com/" + repo.trim() + "/main/catalog.json";
+    }
+
+    public static synchronized void initFromCache(Context context) {
+        List<GameProfile> fallback = getHardcodedFallbackProfiles();
+        if (context == null) {
+            cachedProfiles = fallback;
+            return;
+        }
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_CLOUD_CATALOG, Context.MODE_PRIVATE);
+            String rawJson = prefs.getString(KEY_CATALOG_JSON, "");
+            if (rawJson != null && !rawJson.trim().isEmpty()) {
+                List<GameProfile> merged = mergeCatalogJson(rawJson, fallback);
+                if (!merged.isEmpty()) {
+                    cachedProfiles = Collections.unmodifiableList(merged);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        cachedProfiles = fallback;
+    }
+
+    public static void refreshFromCloudAsync(Context context, Runnable onUpdatedOnMainThread) {
+        if (context == null) {
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        CATALOG_EXECUTOR.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(getCloudCatalogUrl());
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(10000);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("User-Agent", "RDAV-Launcher/" + LauncherConfig.APP_VERSION);
+
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    return;
+                }
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        sb.append(line).append('\n');
+                    }
+                }
+                String rawJson = sb.toString().trim();
+                List<GameProfile> merged = mergeCatalogJson(rawJson, getHardcodedFallbackProfiles());
+                if (merged.isEmpty()) {
+                    return;
+                }
+                appCtx.getSharedPreferences(PREFS_CLOUD_CATALOG, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_CATALOG_JSON, rawJson)
+                        .apply();
+
+                synchronized (GameProfileRegistry.class) {
+                    cachedProfiles = Collections.unmodifiableList(merged);
+                }
+                if (onUpdatedOnMainThread != null) {
+                    new Handler(Looper.getMainLooper()).post(onUpdatedOnMainThread);
+                }
+            } catch (Throwable ignored) {
+                // Silent fallback to local cache or hardcoded profiles
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        });
+    }
+
     public static synchronized List<GameProfile> getAllProfiles() {
         if (cachedProfiles == null) {
+            cachedProfiles = getHardcodedFallbackProfiles();
+        }
+        return cachedProfiles;
+    }
+
+    private static synchronized List<GameProfile> getHardcodedFallbackProfiles() {
+        if (hardcodedFallback == null) {
             List<GameProfile> list = new ArrayList<>();
 
             // 1) JoJo's Bizarre Adventure: Golden Hymn (مكتمل وجاهز 100%)
@@ -180,9 +296,171 @@ public final class GameProfileRegistry {
                     "9e54b1c7a8d2f304"
             ));
 
-            cachedProfiles = Collections.unmodifiableList(list);
+            hardcodedFallback = Collections.unmodifiableList(list);
         }
-        return cachedProfiles;
+        return hardcodedFallback;
+    }
+
+    private static List<GameProfile> mergeCatalogJson(String rawJson, List<GameProfile> fallbackList) {
+        List<GameProfile> result = new ArrayList<>();
+        try {
+            String trimmed = rawJson.trim();
+            JSONArray arr;
+            if (trimmed.startsWith("[")) {
+                arr = new JSONArray(trimmed);
+            } else {
+                JSONObject root = new JSONObject(trimmed);
+                arr = root.optJSONArray("games");
+            }
+            if (arr == null || arr.length() == 0) {
+                return result;
+            }
+
+            Map<String, GameProfile> byId = new LinkedHashMap<>();
+            for (GameProfile p : fallbackList) {
+                byId.put(p.id, p);
+            }
+
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) {
+                    continue;
+                }
+                String id = obj.optString("id", "").trim();
+                String pkg = obj.optString("package_name", "").trim();
+                if (id.isEmpty() || pkg.isEmpty()) {
+                    continue;
+                }
+
+                GameProfile base = byId.remove(id);
+                String titleAr = obj.optString("title_ar", "").trim();
+                String title = obj.optString("title", "").trim();
+                if (title.isEmpty()) {
+                    title = base != null ? base.title : (!titleAr.isEmpty() ? titleAr : id);
+                }
+                if (titleAr.isEmpty()) {
+                    titleAr = base != null ? base.arabicTitle : title;
+                }
+                String subtitle = obj.optString("subtitle", "").trim();
+                if (subtitle.isEmpty()) {
+                    subtitle = base != null ? base.subtitle : ("تعريب " + titleAr);
+                }
+
+                PatchStrategy strategy = parseStrategy(
+                        obj.optString("strategy", ""),
+                        base != null ? base.patchStrategy : PatchStrategy.ASSET_REPLACE
+                );
+                String targetVer = obj.optString("target_version", "").trim();
+                if (targetVer.isEmpty() && base != null) {
+                    targetVer = base.targetGameVersionName;
+                }
+                long targetCode = obj.has("target_version_code")
+                        ? obj.optLong("target_version_code", base != null ? base.targetGameVersionCode : 1L)
+                        : (base != null ? base.targetGameVersionCode : 1L);
+
+                String manifestUrl = obj.optString("manifest_url", "").trim();
+                if (manifestUrl.isEmpty() && base != null) {
+                    manifestUrl = base.manifestUrl;
+                }
+                String betaManifestUrl = obj.optString("beta_manifest_url", "").trim();
+                if (betaManifestUrl.isEmpty() && base != null) {
+                    betaManifestUrl = base.betaManifestUrl;
+                }
+                String githubRepo = obj.optString("github_repo", "").trim();
+                if (githubRepo.isEmpty() && base != null) {
+                    githubRepo = base.githubRepo;
+                }
+
+                String status = obj.optString("status", "").trim().toLowerCase();
+                boolean comingSoon;
+                if ("active".equals(status)) {
+                    comingSoon = false;
+                } else if ("coming_soon".equals(status) || "beta".equals(status)) {
+                    comingSoon = true;
+                } else {
+                    comingSoon = base != null && base.comingSoon;
+                }
+
+                String patchVer = obj.optString("patch_version", "").trim();
+                if (patchVer.isEmpty() && base != null) {
+                    patchVer = base.patchVersionLabel;
+                }
+                String iconUrl = obj.optString("icon_url", "").trim();
+                String bannerUrl = obj.optString("banner_url", "").trim();
+
+                int accentColor = parseColorOrDefault(
+                        obj.optString("accent_color", ""),
+                        base != null ? base.accentColor : Color.parseColor("#38BDF8")
+                );
+                int secondaryColor = parseColorOrDefault(
+                        obj.optString("secondary_color", ""),
+                        base != null ? base.secondaryColor : Color.parseColor("#1E293B")
+                );
+
+                result.add(new GameProfile(
+                        id,
+                        title,
+                        titleAr,
+                        subtitle,
+                        pkg,
+                        accentColor,
+                        secondaryColor,
+                        base != null ? base.iconRes : 0,
+                        base != null ? base.bannerRes : 0,
+                        base != null ? base.promoVideoRes : 0,
+                        githubRepo,
+                        manifestUrl,
+                        betaManifestUrl,
+                        strategy,
+                        targetVer,
+                        targetCode,
+                        patchVer,
+                        comingSoon,
+                        obj.optString("stat_lines", base != null ? base.statLines : "تعريب عربي فصيح متكامل"),
+                        obj.optString("stat_scope", base != null ? base.statScope : "القوائم والمهارات والقصص"),
+                        obj.optString("stat_compat", base != null ? base.statCompat : ("متوافق مع الإصدار " + targetVer)),
+                        obj.optString("stat_safety", base != null ? base.statSafety : "🛡 نسخة احتياطية تلقائية ✓"),
+                        obj.optString("developer", base != null ? base.defaultStoreDeveloper : ""),
+                        obj.optString("score", base != null ? base.defaultStoreScore : ""),
+                        obj.optString("installs", base != null ? base.defaultStoreInstalls : ""),
+                        obj.optString("summary", base != null ? base.defaultStoreSummary : subtitle),
+                        base != null ? base.defaultTranslatedStrings : 0,
+                        base != null ? base.defaultScreenshotsUrls : Collections.emptyList(),
+                        base != null ? base.defaultScreenshotsHash : "",
+                        iconUrl,
+                        bannerUrl,
+                        status.isEmpty() ? (comingSoon ? "coming_soon" : "active") : status
+                ));
+            }
+
+            // Preserve any remaining hardcoded profiles not listed in catalog.json
+            result.addAll(byId.values());
+        } catch (Throwable ignored) {
+            return Collections.emptyList();
+        }
+        return result;
+    }
+
+    private static PatchStrategy parseStrategy(String raw, PatchStrategy fallback) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return fallback;
+        }
+        try {
+            return PatchStrategy.valueOf(raw.trim().toUpperCase());
+        } catch (IllegalArgumentException ignored) {
+            return fallback;
+        }
+    }
+
+    private static int parseColorOrDefault(String hex, int fallback) {
+        if (hex == null || hex.trim().isEmpty()) {
+            return fallback;
+        }
+        try {
+            return Color.parseColor(hex.trim());
+        } catch (IllegalArgumentException ignored) {
+            return fallback;
+        }
     }
 
     public static GameProfile getDefaultProfile() {
