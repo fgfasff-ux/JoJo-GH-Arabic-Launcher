@@ -265,6 +265,26 @@ public final class SafHelper {
         return intent;
     }
 
+    private static List<String> listChildDocNames(Context context, Uri treeUri, String parentDocId) {
+        List<String> names = new ArrayList<>();
+        try {
+            Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+            String[] proj = new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME};
+            try (Cursor c = context.getContentResolver().query(childrenUri, proj, null, null, null)) {
+                if (c != null) {
+                    while (c.moveToNext()) {
+                        String nm = c.getString(0);
+                        if (nm != null && !nm.trim().isEmpty()) {
+                            names.add(nm.trim());
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return names;
+    }
+
     public static boolean docExists(Context context, Uri treeUri, String docId) {
         try (Cursor c = context.getContentResolver().query(
                 DocumentsContract.buildDocumentUriUsingTree(treeUri, docId),
@@ -482,10 +502,32 @@ public final class SafHelper {
             if (!isGameInitializedSaf(context, treeUri, filesDocId)) {
                 return "ERR|NEEDS_FIRST_LAUNCH";
             }
+            File dblLiveCatalogTmp = null;
+            String dblLiveCatalogName = null;
             if ("com.bandainamcoent.dblegends_ww".equals(targetPackage != null ? targetPackage.trim() : "")) {
-                boolean hasDblCatalog = docExists(context, treeUri, filesDocId + "/as/88856e7ceebe5d6d518bd89010cb17f16a36a5ab");
-                boolean hasDblLang = docExists(context, treeUri, filesDocId + "/streamingassetbundles/5efd73ed28ba3481413bbd89e47266bc0eff2175");
-                if (!hasDblCatalog || !hasDblLang) {
+                List<String> asNames = listChildDocNames(context, treeUri, filesDocId + "/as");
+                List<String> sabNames = listChildDocNames(context, treeUri, filesDocId + "/streamingassetbundles");
+                if (asNames.isEmpty() || sabNames.isEmpty()) {
+                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE";
+                }
+                String defCat = "88856e7ceebe5d6d518bd89010cb17f16a36a5ab";
+                if (asNames.remove(defCat)) {
+                    asNames.add(0, defCat);
+                }
+                for (String cand : asNames) {
+                    File tmp = new File(context.getCacheDir(), "saf_probe_" + cand);
+                    try {
+                        copySafToLocalFile(context, treeUri, filesDocId + "/as/" + cand, tmp);
+                        if (UnityCatalogPatcher.isAssetBundleCatalog(tmp)) {
+                            dblLiveCatalogTmp = tmp;
+                            dblLiveCatalogName = cand;
+                            break;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    tmp.delete();
+                }
+                if (dblLiveCatalogTmp == null) {
                     return "ERR|NEEDS_INTERNAL_OTA_UPDATE";
                 }
             }
@@ -535,6 +577,24 @@ public final class SafHelper {
             String normSubpath = LauncherConfig.normalizeSubpath(targetSubpath);
             String stageBase = stagingDir.getCanonicalPath() + File.separator;
 
+            Map<String, String> dynamicRelMap = Collections.emptyMap();
+            if (dblLiveCatalogTmp != null && dblLiveCatalogName != null) {
+                File firstStagedCatalog = stagedCatalogFiles.isEmpty() ? null : stagedCatalogFiles.iterator().next();
+                dynamicRelMap = UnityCatalogPatcher.buildStagedToLiveRelMap(
+                        dblLiveCatalogTmp, firstStagedCatalog, stagedNonCatalogUnityBundles, catalogPatchJsonFile, stageBase
+                );
+                if (firstStagedCatalog != null) {
+                    try {
+                        String catCan = firstStagedCatalog.getCanonicalPath();
+                        if (catCan.startsWith(stageBase)) {
+                            dynamicRelMap.put(catCan.substring(stageBase.length()).replace('\\', '/'), "as/" + dblLiveCatalogName);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                dblLiveCatalogTmp.delete();
+            }
+
             String backupDirId = filesDocId + "/" + ShellBridgeServer.resolveBackupDirName(targetPackage);
             String origDirId = backupDirId + "/orig";
             String manifestDocId = backupDirId + "/" + LauncherConfig.BACKUP_MANIFEST_FILE;
@@ -551,7 +611,8 @@ public final class SafHelper {
                     throw new SecurityException("ملف خارج مجلد التجهيز: " + canonical);
                 }
                 String rel = canonical.substring(stageBase.length()).replace('\\', '/');
-                String fullRel = resolveTargetRelativePathSaf(normSubpath, rel);
+                String mappedRel = dynamicRelMap.containsKey(rel) ? dynamicRelMap.get(rel) : rel;
+                String fullRel = resolveTargetRelativePathSaf(normSubpath, mappedRel);
                 orderedRelPaths.add(fullRel);
             }
 

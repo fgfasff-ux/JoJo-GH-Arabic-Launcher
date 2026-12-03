@@ -534,12 +534,12 @@ public class ShellBridgeServer {
             if (!isGameInitialized(filesDir)) {
                 return "ERR|NEEDS_FIRST_LAUNCH";
             }
+            File dblLiveCatalog = null;
             if ("com.bandainamcoent.dblegends_ww".equals(targetPackage != null ? targetPackage.trim() : "")) {
-                File dblCatalog = new File(filesDir, "as/88856e7ceebe5d6d518bd89010cb17f16a36a5ab");
-                File dblLang = new File(filesDir, "streamingassetbundles/5efd73ed28ba3481413bbd89e47266bc0eff2175");
+                dblLiveCatalog = UnityCatalogPatcher.findLiveCatalogFile(filesDir);
                 File dblBundlesDir = new File(filesDir, "streamingassetbundles");
                 String[] bundleList = dblBundlesDir.isDirectory() ? dblBundlesDir.list() : null;
-                if (!dblCatalog.isFile() || (!dblLang.isFile() && (bundleList == null || bundleList.length == 0))) {
+                if (dblLiveCatalog == null || bundleList == null || bundleList.length == 0) {
                     return "ERR|NEEDS_INTERNAL_OTA_UPDATE";
                 }
             }
@@ -592,6 +592,14 @@ public class ShellBridgeServer {
             String normSubpath = LauncherConfig.normalizeSubpath(targetSubpath);
             String stageBase = stagingDir.getCanonicalPath() + File.separator;
 
+            Map<String, String> dynamicRelMap = Collections.emptyMap();
+            if (dblLiveCatalog != null) {
+                File firstStagedCatalog = stagedCatalogFiles.isEmpty() ? null : stagedCatalogFiles.iterator().next();
+                dynamicRelMap = UnityCatalogPatcher.buildStagedToLiveRelMap(
+                        dblLiveCatalog, firstStagedCatalog, stagedNonCatalogUnityBundles, catalogPatchJsonFile, stageBase
+                );
+            }
+
             File backupDir = new File(filesDir, resolveBackupDirName(targetPackage));
             File origDir = new File(backupDir, "orig");
             File manifestFile = new File(backupDir, LauncherConfig.BACKUP_MANIFEST_FILE);
@@ -611,7 +619,8 @@ public class ShellBridgeServer {
                     throw new SecurityException("ملف خارج مجلد التجهيز: " + canonical);
                 }
                 String rel = canonical.substring(stageBase.length()).replace('\\', '/');
-                String fullRel = resolveTargetRelativePath(normSubpath, rel);
+                String mappedRel = dynamicRelMap.containsKey(rel) ? dynamicRelMap.get(rel) : rel;
+                String fullRel = resolveTargetRelativePath(normSubpath, mappedRel);
                 newRelPaths.add(fullRel);
                 orderedRelPaths.add(fullRel);
             }

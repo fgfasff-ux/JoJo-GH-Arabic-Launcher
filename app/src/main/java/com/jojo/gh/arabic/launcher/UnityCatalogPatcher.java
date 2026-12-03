@@ -12,12 +12,15 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.CRC32;
@@ -358,6 +361,186 @@ public final class UnityCatalogPatcher {
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    /**
+     * يحسب المسار النسبي لحزمة Unity داخل streamingassetbundles/<sha1("android/" + name)>.
+     */
+    public static String computeDblBundleRelPath(String bundleName) {
+        if (bundleName == null || bundleName.trim().isEmpty()) {
+            return "";
+        }
+        String norm = "android/" + bundleName.trim().toLowerCase(Locale.US);
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] dig = md.digest(norm.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder("streamingassetbundles/");
+            for (byte b : dig) {
+                sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
+     * يبحث ديناميكياً داخل مجلد as/ عن ملف فهرس الكتالوج الحي (assetbundlecatalog.asset)
+     * بغض النظر عن تغيّر اسم الهاش بين إصدارات اللعبة (مثل 6.32.0 -> 6.33.0).
+     */
+    public static File findLiveCatalogFile(File filesDir) {
+        if (filesDir == null || !filesDir.isDirectory()) {
+            return null;
+        }
+        File asDir = new File(filesDir, "as");
+        if (!asDir.isDirectory()) {
+            return null;
+        }
+        File[] children = asDir.listFiles();
+        if (children == null || children.length == 0) {
+            return null;
+        }
+        List<File> list = new ArrayList<>();
+        for (File f : children) {
+            if (f != null && f.isFile() && f.length() >= 64) {
+                list.add(f);
+            }
+        }
+        Collections.sort(list, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        for (File f : list) {
+            if (isAssetBundleCatalog(f)) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * يقرأ أسماء الحزم من داخل ملف فهرس AssetBundleCatalog الحي.
+     */
+    public static List<String> readCatalogBundleNames(File catalogFile) {
+        List<String> out = new ArrayList<>();
+        if (catalogFile == null || !catalogFile.isFile()) {
+            return out;
+        }
+        try {
+            UnityFsBundle b = readUnityFs(catalogFile);
+            for (BundleNode n : b.nodes) {
+                if (n.data == null) {
+                    continue;
+                }
+                CatalogLayout layout = findCatalogHeader(n.data);
+                if (layout != null && layout.names != null) {
+                    out.addAll(layout.names);
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /**
+     * يبني خريطة تحويل ديناميكية من المسار القديم في حزمة السيرفر إلى المسار الحي الجديد على جهاز اللاعب
+     * لكل من الكتالوج (as/<live_hash>) وحزم streamingassetbundles/<live_hash>.
+     */
+    public static Map<String, String> buildStagedToLiveRelMap(
+            File liveCatalogFile,
+            File stagedCatalogFile,
+            List<File> stagedOtherUnityBundles,
+            File optionalCatalogPatchJson,
+            String stageBase
+    ) {
+        Map<String, String> relMap = new HashMap<>();
+        if (liveCatalogFile == null || !liveCatalogFile.isFile()) {
+            return relMap;
+        }
+
+        List<String> liveNames = readCatalogBundleNames(liveCatalogFile);
+        if (liveNames.isEmpty()) {
+            return relMap;
+        }
+
+        if (stagedCatalogFile != null && stagedCatalogFile.isFile()) {
+            try {
+                String catCanonical = stagedCatalogFile.getCanonicalPath();
+                if (catCanonical.startsWith(stageBase)) {
+                    String oldCatRel = catCanonical.substring(stageBase.length()).replace('\\', '/');
+                    relMap.put(oldCatRel, "as/" + liveCatalogFile.getName());
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // Map live relative path -> live bundle name
+        Map<String, String> liveRelToName = new HashMap<>();
+        Map<String, String> liveBaseToName = new HashMap<>();
+        for (String ln : liveNames) {
+            String lr = computeDblBundleRelPath(ln);
+            if (!lr.isEmpty()) {
+                liveRelToName.put(lr, ln);
+            }
+            int slash = ln.lastIndexOf('/');
+            String base = (slash >= 0 ? ln.substring(slash + 1) : ln).toLowerCase(Locale.US);
+            liveBaseToName.put(base, ln);
+        }
+
+        // Identify each staged bundle's name via overrides (size:crc -> bundleName) or direct hash match
+        Map<String, String> sigToBundleName = new HashMap<>();
+        try {
+            Map<String, long[]> overrides = extractOverrides(stagedCatalogFile, stagedOtherUnityBundles, optionalCatalogPatchJson);
+            for (Map.Entry<String, long[]> e : overrides.entrySet()) {
+                long[] v = e.getValue();
+                if (v != null && v.length >= 2) {
+                    sigToBundleName.put(v[0] + ":" + v[1], e.getKey());
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        if (stagedOtherUnityBundles != null) {
+            for (File bf : stagedOtherUnityBundles) {
+                if (bf == null || !bf.isFile()) {
+                    continue;
+                }
+                try {
+                    String can = bf.getCanonicalPath();
+                    if (!can.startsWith(stageBase)) {
+                        continue;
+                    }
+                    String oldRel = can.substring(stageBase.length()).replace('\\', '/');
+                    if (liveRelToName.containsKey(oldRel)) {
+                        continue; // Already matches live hash
+                    }
+                    String matchedName = sigToBundleName.get(bf.length() + ":" + computeUnityFsCrc32(bf));
+                    if (matchedName == null && "5efd73ed28ba3481413bbd89e47266bc0eff2175".equals(bf.getName())) {
+                        matchedName = "languagedata/asset/masterlanguagedata.eng";
+                    }
+                    if (matchedName != null) {
+                        String targetLiveName = null;
+                        for (String ln : liveNames) {
+                            if (ln.equalsIgnoreCase(matchedName)) {
+                                targetLiveName = ln;
+                                break;
+                            }
+                        }
+                        if (targetLiveName == null) {
+                            int slash = matchedName.lastIndexOf('/');
+                            String base = (slash >= 0 ? matchedName.substring(slash + 1) : matchedName).toLowerCase(Locale.US);
+                            targetLiveName = liveBaseToName.get(base);
+                        }
+                        if (targetLiveName != null) {
+                            String newLiveRel = computeDblBundleRelPath(targetLiveName);
+                            if (!newLiveRel.isEmpty()) {
+                                relMap.put(oldRel, newLiveRel);
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return relMap;
     }
 
     /**
