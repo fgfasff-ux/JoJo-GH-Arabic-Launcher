@@ -5041,7 +5041,9 @@ public class MainActivity extends Activity {
             );
         } else if (mode == AccessMode.DIRECT_FS) {
             result = ShellBridgeServer.applyInstall(stageDir, patchVersion, normSubpath, activePkg, listener);
-            if (result == null || (!result.startsWith("OK|") && !result.contains("NEEDS_FIRST_LAUNCH"))) {
+            if (result == null || (!result.startsWith("OK|")
+                    && !result.contains("NEEDS_FIRST_LAUNCH")
+                    && !result.contains("NEEDS_INTERNAL_OTA_UPDATE"))) {
                 Uri tree = SafHelper.findGrantedTreeUri(this, activePkg);
                 if (tree != null) {
                     result = SafHelper.applyInstall(this, tree, stageDir, patchVersion, normSubpath, activePkg, listener);
@@ -5053,6 +5055,18 @@ public class MainActivity extends Activity {
                 throw new IllegalStateException("صلاحية SAF غير متوفرة");
             }
             result = SafHelper.applyInstall(this, tree, stageDir, patchVersion, normSubpath, activePkg, listener);
+        }
+
+        if (result != null && result.contains("NEEDS_INTERNAL_OTA_UPDATE")) {
+            final String otaMsg = "افتح اللعبة أولاً لإكمال تحميل التحديث الداخلي، ثم اضغط تثبيت التعريب";
+            mainHandler.post(() -> {
+                tvHeadlineStatus.setText("بانتظار تحميل التحديث الداخلي للعبة");
+                tvHeadlineStatus.setTextColor(LauncherConfig.COL_WARN);
+                tvStatusText.setText(otaMsg);
+                tvProgressPercent.setText("تنبيه");
+                showInstallFailureDialog("التحديث الداخلي غير مكتمل", otaMsg);
+            });
+            return;
         }
 
         if (result != null && result.contains("NEEDS_FIRST_LAUNCH")) {

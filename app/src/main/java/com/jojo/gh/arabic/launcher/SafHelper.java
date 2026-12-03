@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -481,6 +482,13 @@ public final class SafHelper {
             if (!isGameInitializedSaf(context, treeUri, filesDocId)) {
                 return "ERR|NEEDS_FIRST_LAUNCH";
             }
+            if ("com.bandainamcoent.dblegends_ww".equals(targetPackage != null ? targetPackage.trim() : "")) {
+                boolean hasDblCatalog = docExists(context, treeUri, filesDocId + "/as/88856e7ceebe5d6d518bd89010cb17f16a36a5ab");
+                boolean hasDblLang = docExists(context, treeUri, filesDocId + "/streamingassetbundles/5efd73ed28ba3481413bbd89e47266bc0eff2175");
+                if (!hasDblCatalog || !hasDblLang) {
+                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE";
+                }
+            }
             if (stagingDir == null || !stagingDir.isDirectory()) {
                 return "ERR|MISSING_STAGE_DIR";
             }
@@ -492,15 +500,17 @@ public final class SafHelper {
             }
             Collections.sort(rawStagedFiles, (a, b) -> a.getAbsolutePath().compareTo(b.getAbsolutePath()));
 
+            File catalogPatchJsonFile = null;
             File bd2LightJsonFile = null;
             List<File> stagedFiles = new ArrayList<>(rawStagedFiles.size());
             for (File f : rawStagedFiles) {
                 String nm = f.getName();
-                if ("browndust2_ar.json".equalsIgnoreCase(nm)) {
+                if ("catalog_patch.json".equalsIgnoreCase(nm)) {
+                    catalogPatchJsonFile = f;
+                } else if ("browndust2_ar.json".equalsIgnoreCase(nm)) {
                     bd2LightJsonFile = f;
                 } else if ("addressables_patch_manifest.json".equalsIgnoreCase(nm)
-                        || "extra_textures_manifest.json".equalsIgnoreCase(nm)
-                        || "catalog_patch.json".equalsIgnoreCase(nm)) {
+                        || "extra_textures_manifest.json".equalsIgnoreCase(nm)) {
                     continue;
                 } else {
                     stagedFiles.add(f);
@@ -508,6 +518,18 @@ public final class SafHelper {
             }
             if (stagedFiles.isEmpty() && bd2LightJsonFile == null) {
                 return "ERR|EMPTY_STAGE";
+            }
+
+            List<File> stagedNonCatalogUnityBundles = new ArrayList<>();
+            Set<File> stagedCatalogFiles = new HashSet<>();
+            for (File f : stagedFiles) {
+                if (UnityCatalogPatcher.isUnityFsFile(f)) {
+                    if (UnityCatalogPatcher.isAssetBundleCatalog(f)) {
+                        stagedCatalogFiles.add(f);
+                    } else {
+                        stagedNonCatalogUnityBundles.add(f);
+                    }
+                }
             }
 
             String normSubpath = LauncherConfig.normalizeSubpath(targetSubpath);
@@ -595,10 +617,57 @@ public final class SafHelper {
                     }
                 }
 
-                copyLocalFileToSaf(context, treeUri, src, targetDocId);
+                boolean appliedInPlace = false;
+                long patchedFileLen = src.length();
+                if (stagedCatalogFiles.contains(src) && targetExists) {
+                    File tmpLive = new File(context.getCacheDir(), "saf_live_cat_" + System.nanoTime() + ".tmp");
+                    File tmpBak = new File(context.getCacheDir(), "saf_bak_cat_" + System.nanoTime() + ".tmp");
+                    File tmpOut = new File(context.getCacheDir(), "saf_out_cat_" + System.nanoTime() + ".tmp");
+                    try {
+                        if (listener != null) {
+                            listener.onProgress(86, "جارٍ التعديل الموضعي لكتالوج الأصول الحي عبر SAF...");
+                        }
+                        copySafToLocalFile(context, treeUri, targetDocId, tmpLive);
+                        File liveBase = tmpLive;
+                        if (hadOriginal && backupExists) {
+                            copySafToLocalFile(context, treeUri, backupDocId, tmpBak);
+                            int targetCatVer = UnityCatalogPatcher.readCatalogVersion(tmpLive);
+                            int backupCatVer = UnityCatalogPatcher.readCatalogVersion(tmpBak);
+                            if (targetCatVer > backupCatVer) {
+                                copySafToSaf(context, treeUri, targetDocId, backupDocId);
+                                liveBase = tmpLive;
+                            } else if (backupCatVer > 0) {
+                                liveBase = tmpBak;
+                            }
+                        }
+                        Map<String, long[]> overrides = UnityCatalogPatcher.extractOverrides(
+                                src, stagedNonCatalogUnityBundles, catalogPatchJsonFile
+                        );
+                        if (!overrides.isEmpty()) {
+                            UnityCatalogPatcher.CatalogPatchResult catRes = UnityCatalogPatcher.patchLiveCatalogInPlace(
+                                    liveBase, tmpOut, overrides
+                            );
+                            if (catRes.patchedInPlace && tmpOut.isFile()) {
+                                copyLocalFileToSaf(context, treeUri, tmpOut, targetDocId);
+                                patchedFileLen = tmpOut.length();
+                                appliedInPlace = true;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        appliedInPlace = false;
+                    } finally {
+                        tmpLive.delete();
+                        tmpBak.delete();
+                        tmpOut.delete();
+                    }
+                }
+
+                if (!appliedInPlace) {
+                    copyLocalFileToSaf(context, treeUri, src, targetDocId);
+                }
 
                 ShellBridgeServer.BackupEntry newEntry =
-                        new ShellBridgeServer.BackupEntry(relFromFiles, src.length(), hadOriginal);
+                        new ShellBridgeServer.BackupEntry(relFromFiles, patchedFileLen, hadOriginal);
                 nextManifest.entries.add(newEntry);
                 nextManifest.byPath.put(relFromFiles, newEntry);
 

@@ -534,6 +534,15 @@ public class ShellBridgeServer {
             if (!isGameInitialized(filesDir)) {
                 return "ERR|NEEDS_FIRST_LAUNCH";
             }
+            if ("com.bandainamcoent.dblegends_ww".equals(targetPackage != null ? targetPackage.trim() : "")) {
+                File dblCatalog = new File(filesDir, "as/88856e7ceebe5d6d518bd89010cb17f16a36a5ab");
+                File dblLang = new File(filesDir, "streamingassetbundles/5efd73ed28ba3481413bbd89e47266bc0eff2175");
+                File dblBundlesDir = new File(filesDir, "streamingassetbundles");
+                String[] bundleList = dblBundlesDir.isDirectory() ? dblBundlesDir.list() : null;
+                if (!dblCatalog.isFile() || (!dblLang.isFile() && (bundleList == null || bundleList.length == 0))) {
+                    return "ERR|NEEDS_INTERNAL_OTA_UPDATE";
+                }
+            }
             if (stagingDir == null || !stagingDir.isDirectory()) {
                 return "ERR|MISSING_STAGE_DIR";
             }
