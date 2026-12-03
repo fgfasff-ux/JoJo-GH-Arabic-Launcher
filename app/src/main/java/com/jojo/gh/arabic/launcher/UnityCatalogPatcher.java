@@ -347,9 +347,9 @@ public final class UnityCatalogPatcher {
     }
 
     /**
-     * يفحص ما إذا كانت عقدة CAB داخل الحزمة هي فهرس AssetBundleCatalog (مثل assetbundlecatalog.asset).
+     * يفحص بشكل صارم ما إذا كانت عقدة CAB داخل الحزمة تحتوي على ترويسة AssetBundleCatalog.
      */
-    public static boolean isAssetBundleCatalog(File file) {
+    public static boolean isAssetBundleCatalogStrict(File file) {
         if (!isUnityFsFile(file)) {
             return false;
         }
@@ -363,6 +363,59 @@ public final class UnityCatalogPatcher {
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    /**
+     * يفحص ما إذا كان الملف هو فهرس AssetBundleCatalog (مثل assetbundlecatalog.asset).
+     * يقبل الفحص الصارم لترويسة AssetBundleCatalog بعد فك ضغط UnityFS، كما يقبل أي ملف
+     * UnityFS غير فارغ داخل مجلد as/ تحسّباً لتغيّر بنية ضغط الكتالوج في التحديثات الجديدة.
+     */
+    public static boolean isAssetBundleCatalog(File file) {
+        if (!isUnityFsFile(file)) {
+            return false;
+        }
+        if (isAssetBundleCatalogStrict(file)) {
+            return true;
+        }
+        File parent = file.getParentFile();
+        return parent != null && "as".equalsIgnoreCase(parent.getName()) && file.length() > 0;
+    }
+
+    /**
+     * يفحص حالة قراءة وفك ضغط الكتالوج الحي لعرضها بوضوح في |TRACE|.
+     */
+    public static String inspectCatalogParseStatus(File catalogFile) {
+        if (catalogFile == null || !catalogFile.isFile()) {
+            return "parse=missing";
+        }
+        boolean unityFs = isUnityFsFile(catalogFile);
+        if (!unityFs) {
+            return "parse=non_unityfs(" + catalogFile.length() + "B)";
+        }
+        try {
+            UnityFsBundle b = readUnityFs(catalogFile);
+            for (BundleNode n : b.nodes) {
+                if (n.data != null) {
+                    CatalogLayout layout = findCatalogHeader(n.data);
+                    if (layout != null) {
+                        return "parse=ok(nodes=" + b.nodes.size() + ",entries=" + layout.count + ",ver=" + layout.catalogVersion + ")";
+                    }
+                }
+            }
+            return "parse=unityfs_no_header(nodes=" + b.nodes.size() + ",flags=0x" + Integer.toHexString(b.dataFlags) + ")";
+        } catch (Throwable t) {
+            return "parse=unityfs_err(" + t.getClass().getSimpleName() + ":" + t.getMessage() + ")";
+        }
+    }
+
+    private static boolean isCompanionHashFileName(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase(Locale.US);
+        return lower.endsWith(".hash")
+                || lower.endsWith(".md5")
+                || lower.endsWith(".sha1")
+                || lower.endsWith(".sha256")
+                || lower.endsWith(".crc");
     }
 
     /**
@@ -388,7 +441,10 @@ public final class UnityCatalogPatcher {
 
     /**
      * يبحث ديناميكياً داخل مجلد as/ عن ملف فهرس الكتالوج الحي (assetbundlecatalog.asset)
-     * بغض النظر عن تغيّر اسم الهاش بين إصدارات اللعبة (مثل 6.32.0 -> 6.33.0).
+     * بغض النظر عن تغيّر اسم الهاش بين إصدارات اللعبة (مثل 6.32.0 -> 6.33.0):
+     * 1) يفضّل أي ملف UnityFS يحمل ترويسة AssetBundleCatalog بعد فك الضغط.
+     * 2) وإلا يقبل أكبر ملف غير فارغ داخل as/ يبدأ بترويسة UnityFS.
+     * 3) وإلا (إذا كان as/ غير فارغ و streamingassetbundles/ يحتوي على ملفات) يختار أكبر ملف بيانات في as/.
      */
     public static File findLiveCatalogFile(File filesDir) {
         if (filesDir == null || !filesDir.isDirectory()) {
@@ -404,15 +460,40 @@ public final class UnityCatalogPatcher {
         }
         List<File> list = new ArrayList<>();
         for (File f : children) {
-            if (f != null && f.isFile() && f.length() >= 64) {
+            if (f != null && f.isFile() && f.length() > 0) {
                 list.add(f);
             }
         }
+        if (list.isEmpty()) {
+            return null;
+        }
+
+        // 1) مطابقة صارمة لترويسة AssetBundleCatalog بعد فك ضغط UnityFS
         Collections.sort(list, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
         for (File f : list) {
-            if (isAssetBundleCatalog(f)) {
+            if (isAssetBundleCatalogStrict(f)) {
                 return f;
             }
+        }
+
+        // 2) أكبر ملف غير فارغ في as/ يبدأ بترويسة UnityFS
+        Collections.sort(list, (a, b) -> Long.compare(b.length(), a.length()));
+        for (File f : list) {
+            if (isUnityFsFile(f)) {
+                return f;
+            }
+        }
+
+        // 3) Fallback ذكي: أكبر ملف في as/ إذا كان streamingassetbundles/ يحتوي على ملفات
+        File sabDir = new File(filesDir, "streamingassetbundles");
+        String[] sabList = sabDir.isDirectory() ? sabDir.list() : null;
+        if (sabList != null && sabList.length > 0) {
+            for (File f : list) {
+                if (!isCompanionHashFileName(f.getName())) {
+                    return f;
+                }
+            }
+            return list.get(0);
         }
         return null;
     }
@@ -651,11 +732,6 @@ public final class UnityCatalogPatcher {
             return relMap;
         }
 
-        List<String> liveNames = readCatalogBundleNames(liveCatalogFile);
-        if (liveNames.isEmpty()) {
-            return relMap;
-        }
-
         if (stagedCatalogFile != null && stagedCatalogFile.isFile()) {
             try {
                 String catCanonical = stagedCatalogFile.getCanonicalPath();
@@ -665,6 +741,33 @@ public final class UnityCatalogPatcher {
                 }
             } catch (Throwable ignored) {
             }
+        }
+
+        List<String> liveNames = readCatalogBundleNames(liveCatalogFile);
+        if (liveNames.isEmpty()) {
+            // Fallback ذكي عند عدم إمكانية فك جدول أسماء الكتالوج الحي:
+            // ربط حزمة النصوص المعرّبة بالهاش القياسي لـ masterlanguagedata.eng داخل streamingassetbundles/
+            String fallbackLangRel = computeDblBundleRelPath("languagedata/asset/masterlanguagedata.eng");
+            if (stagedOtherUnityBundles != null && !fallbackLangRel.isEmpty()) {
+                for (File bf : stagedOtherUnityBundles) {
+                    if (bf == null || !bf.isFile()) {
+                        continue;
+                    }
+                    try {
+                        String can = bf.getCanonicalPath();
+                        if (!can.startsWith(stageBase)) {
+                            continue;
+                        }
+                        String oldRel = can.substring(stageBase.length()).replace('\\', '/');
+                        if (stagedOtherUnityBundles.size() == 1
+                                || "5efd73ed28ba3481413bbd89e47266bc0eff2175".equals(bf.getName())) {
+                            relMap.put(oldRel, fallbackLangRel);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            return relMap;
         }
 
         // Map live relative path -> live bundle name

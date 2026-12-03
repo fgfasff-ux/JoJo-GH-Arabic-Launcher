@@ -560,8 +560,10 @@ public class ShellBridgeServer {
                 origCatSha1 = UnityCatalogPatcher.computeFileDigestHex(dblLiveCatalog, "SHA-1");
                 origCatSha256 = UnityCatalogPatcher.computeFileDigestHex(dblLiveCatalog, "SHA-256");
                 int liveVer = UnityCatalogPatcher.readCatalogVersion(dblLiveCatalog);
+                String parseStatus = UnityCatalogPatcher.inspectCatalogParseStatus(dblLiveCatalog);
                 dblTrace.append("liveCat=as/").append(dblLiveCatalog.getName())
-                        .append("(").append(dblLiveCatalog.length()).append("B,ver=").append(liveVer).append(")");
+                        .append("(").append(dblLiveCatalog.length()).append("B,ver=").append(liveVer).append(",")
+                        .append(parseStatus).append(")");
 
                 String[] langInfo = UnityCatalogPatcher.extractMasterLanguageLiveInfo(dblLiveCatalog);
                 if (langInfo != null && langInfo.length >= 2) {
@@ -571,7 +573,10 @@ public class ShellBridgeServer {
                             .append("->").append(dblLangLiveRel)
                             .append("(before=").append(langBefore.isFile() ? langBefore.length() + "B" : "MISSING").append(")");
                 } else {
-                    dblTrace.append("; lang=NOT_FOUND_IN_CATALOG");
+                    dblLangLiveRel = UnityCatalogPatcher.computeDblBundleRelPath("languagedata/asset/masterlanguagedata.eng");
+                    File langBefore = !dblLangLiveRel.isEmpty() ? new File(filesDir, dblLangLiveRel) : null;
+                    dblTrace.append("; lang=FALLBACK->").append(dblLangLiveRel)
+                            .append("(before=").append(langBefore != null && langBefore.isFile() ? langBefore.length() + "B" : "MISSING").append(")");
                 }
             }
             if (stagingDir == null || !stagingDir.isDirectory()) {

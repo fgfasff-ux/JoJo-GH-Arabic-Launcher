@@ -516,19 +516,51 @@ public final class SafHelper {
                     ShellBridgeServer.lastDblPatchTrace = diag;
                     return "ERR|NEEDS_INTERNAL_OTA_UPDATE|TRACE|" + diag;
                 }
+                File bestUnityFsTmp = null;
+                String bestUnityFsName = null;
+                File largestTmp = null;
+                String largestName = null;
                 for (String cand : asNames) {
                     File tmp = new File(context.getCacheDir(), "saf_probe_" + cand);
                     try {
                         copySafToLocalFile(context, treeUri, filesDocId + "/as/" + cand, tmp);
-                        if (UnityCatalogPatcher.isAssetBundleCatalog(tmp)) {
-                            dblLiveCatalogTmp = tmp;
-                            dblLiveCatalogName = cand;
-                            break;
+                        if (tmp.isFile() && tmp.length() > 0) {
+                            if (UnityCatalogPatcher.isAssetBundleCatalogStrict(tmp)) {
+                                dblLiveCatalogTmp = tmp;
+                                dblLiveCatalogName = cand;
+                                break;
+                            }
+                            if (UnityCatalogPatcher.isUnityFsFile(tmp)) {
+                                if (bestUnityFsTmp == null || tmp.length() > bestUnityFsTmp.length()) {
+                                    if (bestUnityFsTmp != null && bestUnityFsTmp != largestTmp) bestUnityFsTmp.delete();
+                                    bestUnityFsTmp = tmp;
+                                    bestUnityFsName = cand;
+                                    continue;
+                                }
+                            }
+                            if (largestTmp == null || tmp.length() > largestTmp.length()) {
+                                if (largestTmp != null && largestTmp != bestUnityFsTmp) largestTmp.delete();
+                                largestTmp = tmp;
+                                largestName = cand;
+                                continue;
+                            }
                         }
                     } catch (Throwable ignored) {
                     }
                     tmp.delete();
                 }
+                if (dblLiveCatalogTmp == null && bestUnityFsTmp != null) {
+                    dblLiveCatalogTmp = bestUnityFsTmp;
+                    dblLiveCatalogName = bestUnityFsName;
+                    bestUnityFsTmp = null;
+                } else if (dblLiveCatalogTmp == null && largestTmp != null) {
+                    dblLiveCatalogTmp = largestTmp;
+                    dblLiveCatalogName = largestName;
+                    largestTmp = null;
+                }
+                if (bestUnityFsTmp != null) bestUnityFsTmp.delete();
+                if (largestTmp != null) largestTmp.delete();
+
                 if (dblLiveCatalogTmp == null) {
                     String diag = "saf_no_catalog_in_" + asNames.size() + "_as_files; saf_sabCount=" + sabNames.size();
                     UnityCatalogPatcher.lastDblPatchTrace = diag;
@@ -536,8 +568,10 @@ public final class SafHelper {
                     return "ERR|NEEDS_INTERNAL_OTA_UPDATE|TRACE|" + diag;
                 }
                 int liveVer = UnityCatalogPatcher.readCatalogVersion(dblLiveCatalogTmp);
+                String parseStatus = UnityCatalogPatcher.inspectCatalogParseStatus(dblLiveCatalogTmp);
                 dblTrace.append("saf_liveCat=as/").append(dblLiveCatalogName)
-                        .append("(").append(dblLiveCatalogTmp.length()).append("B,ver=").append(liveVer).append(")");
+                        .append("(").append(dblLiveCatalogTmp.length()).append("B,ver=").append(liveVer).append(",")
+                        .append(parseStatus).append(")");
                 String[] langInfo = UnityCatalogPatcher.extractMasterLanguageLiveInfo(dblLiveCatalogTmp);
                 if (langInfo != null && langInfo.length >= 2) {
                     dblLangLiveRel = langInfo[1];
@@ -546,7 +580,10 @@ public final class SafHelper {
                             .append("->").append(dblLangLiveRel)
                             .append("(before=").append(langInSab ? "EXISTS" : "MISSING").append(")");
                 } else {
-                    dblTrace.append("; lang=NOT_FOUND_IN_CATALOG");
+                    dblLangLiveRel = UnityCatalogPatcher.computeDblBundleRelPath("languagedata/asset/masterlanguagedata.eng");
+                    boolean langInSab = !dblLangLiveRel.isEmpty() && docExists(context, treeUri, filesDocId + "/" + dblLangLiveRel);
+                    dblTrace.append("; lang=FALLBACK->").append(dblLangLiveRel)
+                            .append("(before=").append(langInSab ? "EXISTS" : "MISSING").append(")");
                 }
             }
             if (stagingDir == null || !stagingDir.isDirectory()) {
