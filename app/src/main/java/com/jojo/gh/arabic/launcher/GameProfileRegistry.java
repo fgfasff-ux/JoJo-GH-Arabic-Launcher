@@ -79,12 +79,17 @@ public final class GameProfileRegistry {
         CATALOG_EXECUTOR.execute(() -> {
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(getCloudCatalogUrl());
+                String baseUrl = getCloudCatalogUrl();
+                String sep = baseUrl.contains("?") ? "&" : "?";
+                URL url = new URL(baseUrl + sep + "t=" + System.currentTimeMillis());
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(8000);
                 conn.setReadTimeout(10000);
                 conn.setUseCaches(false);
+                conn.setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate");
+                conn.setRequestProperty("Pragma", "no-cache");
+                conn.setRequestProperty("Expires", "0");
                 conn.setRequestProperty("Accept", "application/json");
                 conn.setRequestProperty("User-Agent", "RDAV-Launcher/" + LauncherConfig.APP_VERSION);
 
