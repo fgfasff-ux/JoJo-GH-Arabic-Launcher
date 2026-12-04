@@ -114,6 +114,10 @@ public final class GameProfileRegistry {
                         .edit()
                         .putString(KEY_CATALOG_JSON, rawJson)
                         .apply();
+                appCtx.getSharedPreferences("rdav_manifest_cache", Context.MODE_PRIVATE)
+                        .edit()
+                        .clear()
+                        .apply();
 
                 synchronized (GameProfileRegistry.class) {
                     cachedProfiles = Collections.unmodifiableList(merged);
@@ -195,13 +199,13 @@ public final class GameProfileRegistry {
                     R.drawable.bg_dbl_banner,
                     0,
                     SecretVault.dblGithubRepo(),
-                    SecretVault.dblManifestUrl(),
-                    SecretVault.dblBetaManifestUrl(),
+                    "https://github.com/fgfasff-ux/DBL-Arabic-Launcher/releases/download/v0.6.11-beta.1/manifest_beta.json",
+                    "https://github.com/fgfasff-ux/DBL-Arabic-Launcher/releases/download/v0.6.11-beta.1/manifest_beta.json",
                     PatchStrategy.ASSET_REPLACE,
                     "6.33.0",
                     457L,
                     "v0.6.11-beta.1",
-                    true,
+                    false,
                     "120,954 نصاً معرّباً (القوائم + المهارات + 1,754 حزمة قصة + 16 واجهة)",
                     "القوائم والقدرات والمهارات وحوارات القصة والأزرار الرسومية",
                     "متوافق 100% مع الإصدار 6.33.0 (#457 • ContentsVersion 578737)",
@@ -241,7 +245,7 @@ public final class GameProfileRegistry {
                     "2.39.10",
                     239010L,
                     "v0.2.0-beta.1",
-                    true,
+                    false,
                     "حقن خفيف فوري عبر browndust2_ar.json (84 قاعدة Data/t • 198,185 نصاً)",
                     "القوائم والمهارات والمهام والقصص والواجهات الرسومية",
                     "متوافق مع الإصدار 2.39.10 (مطابقة الحجم بالبايت 100%)",
@@ -280,7 +284,7 @@ public final class GameProfileRegistry {
                     "1.5.1.91915",
                     32L,
                     "v0.1.0-beta.1",
-                    true,
+                    false,
                     "تعريب كامل نصوص NTE (121,553 قيداً • 99,036 نصاً فريداً) + توقيع العربية (تعريب RDAV)",
                     "القوائم والإعدادات والمهارات والعناصر والمهام وحوارات القصة",
                     "متوافق 100% مع الإصدار 1.5.1.91915 (UE 5.6 • Pak v12 + IoStore v8)",

@@ -383,6 +383,14 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(LauncherConfig.COL_BG_BOTTOM);
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
+        SharedPreferences appPrefs = getSharedPreferences("rdav_app_prefs", MODE_PRIVATE);
+        if (!LauncherConfig.APP_VERSION.equals(appPrefs.getString("last_app_version", ""))) {
+            getSharedPreferences("rdav_manifest_cache", MODE_PRIVATE).edit().clear().apply();
+            getSharedPreferences("rdav_cloud_catalog_prefs", MODE_PRIVATE).edit().clear().apply();
+            BetaModeManager.setBetaEnabled(this, false);
+            appPrefs.edit().putString("last_app_version", LauncherConfig.APP_VERSION).apply();
+        }
+
         GameProfileRegistry.initFromCache(this);
         activeProfile = GameProfileRegistry.findById(activeProfile != null ? activeProfile.id : null);
 
@@ -4699,21 +4707,7 @@ public class MainActivity extends Activity {
         }
         worker.execute(() -> {
             try {
-                boolean useBeta = activeProfile.comingSoon && BetaModeManager.isBetaEnabled(this);
-                PatchManifest manifest;
-                if (useBeta) {
-                    manifest = PatchDownloader.fetchBetaManifest(activeProfile);
-                } else {
-                    try {
-                        manifest = PatchDownloader.fetchManifestForProfile(activeProfile);
-                    } catch (Throwable pubErr) {
-                        if (BetaModeManager.isBetaEnabled(this)) {
-                            manifest = PatchDownloader.fetchBetaManifest(activeProfile);
-                        } else {
-                            throw pubErr;
-                        }
-                    }
-                }
+                PatchManifest manifest = PatchDownloader.fetchManifestForProfile(activeProfile);
                 manifest.saveToCache(this, activeProfile.id);
                 latestRemoteManifest = manifest;
                 syncDynamicMediaForManifest(activeProfile, manifest);
@@ -4788,21 +4782,7 @@ public class MainActivity extends Activity {
                 ShellBridgeServer.deleteRecursive(workDir);
                 stageDir.mkdirs();
 
-                boolean useBeta = activeProfile.comingSoon && BetaModeManager.isBetaEnabled(this);
-                PatchManifest manifest;
-                if (useBeta) {
-                    manifest = PatchDownloader.fetchBetaManifest(activeProfile);
-                } else {
-                    try {
-                        manifest = PatchDownloader.fetchManifestForProfile(activeProfile);
-                    } catch (Throwable pubErr) {
-                        if (BetaModeManager.isBetaEnabled(this)) {
-                            manifest = PatchDownloader.fetchBetaManifest(activeProfile);
-                        } else {
-                            throw pubErr;
-                        }
-                    }
-                }
+                PatchManifest manifest = PatchDownloader.fetchManifestForProfile(activeProfile);
                 manifest.saveToCache(this, activeProfile.id);
                 latestRemoteManifest = manifest;
                 syncDynamicMediaForManifest(activeProfile, manifest);

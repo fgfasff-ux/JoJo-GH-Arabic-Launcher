@@ -137,7 +137,7 @@ public final class PatchDownloader {
             try {
                 return PatchManifest.fromJson(downloadUtf8Text(manifestUrl, 1024 * 1024));
             } catch (Exception e) {
-                if (profile != null && profile.comingSoon) {
+                if (profile != null) {
                     try {
                         return fetchBetaManifest(profile);
                     } catch (Exception ignored) {
