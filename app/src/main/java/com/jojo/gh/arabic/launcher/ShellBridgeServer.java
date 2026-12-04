@@ -631,6 +631,11 @@ public class ShellBridgeServer {
             Map<String, String> dynamicRelMap = Collections.emptyMap();
             if (dblLiveCatalog != null) {
                 File firstStagedCatalog = stagedCatalogFiles.isEmpty() ? null : stagedCatalogFiles.iterator().next();
+                int liveVer = UnityCatalogPatcher.readCatalogVersion(dblLiveCatalog);
+                int stagedCatVer = firstStagedCatalog != null ? UnityCatalogPatcher.readCatalogVersion(firstStagedCatalog) : -1;
+                if (liveVer > 0 && stagedCatVer > 0 && liveVer > stagedCatVer) {
+                    return "ERR|CATALOG_VERSION_MISMATCH|" + liveVer + "|" + stagedCatVer;
+                }
                 dynamicRelMap = UnityCatalogPatcher.buildStagedToLiveRelMap(
                         dblLiveCatalog, firstStagedCatalog, stagedNonCatalogUnityBundles, catalogPatchJsonFile, stageBase
                 );

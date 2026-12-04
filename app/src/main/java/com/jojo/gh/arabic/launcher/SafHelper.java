@@ -635,6 +635,12 @@ public final class SafHelper {
             Map<String, String> dynamicRelMap = Collections.emptyMap();
             if (dblLiveCatalogTmp != null && dblLiveCatalogName != null) {
                 File firstStagedCatalog = stagedCatalogFiles.isEmpty() ? null : stagedCatalogFiles.iterator().next();
+                int liveVer = UnityCatalogPatcher.readCatalogVersion(dblLiveCatalogTmp);
+                int stagedCatVer = firstStagedCatalog != null ? UnityCatalogPatcher.readCatalogVersion(firstStagedCatalog) : -1;
+                if (liveVer > 0 && stagedCatVer > 0 && liveVer > stagedCatVer) {
+                    dblLiveCatalogTmp.delete();
+                    return "ERR|CATALOG_VERSION_MISMATCH|" + liveVer + "|" + stagedCatVer;
+                }
                 dynamicRelMap = UnityCatalogPatcher.buildStagedToLiveRelMap(
                         dblLiveCatalogTmp, firstStagedCatalog, stagedNonCatalogUnityBundles, catalogPatchJsonFile, stageBase
                 );

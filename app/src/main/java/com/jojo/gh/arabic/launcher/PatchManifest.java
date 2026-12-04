@@ -544,4 +544,20 @@ public final class PatchManifest {
         }
         return LauncherConfig.normalizeSubpath(LauncherConfig.GAME_TARGET_SUBPATH);
     }
+
+    public int getCatalogContentsVersion() {
+        if (rawJson == null || rawJson.trim().isEmpty()) {
+            return 0;
+        }
+        try {
+            JSONObject obj = new JSONObject(rawJson);
+            int v = obj.optInt("catalog_contents_version", 0);
+            if (v <= 0) {
+                v = obj.optInt("contents_version", 0);
+            }
+            return Math.max(0, v);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
 }

@@ -3949,8 +3949,10 @@ public class MainActivity extends Activity {
                             + ") يختلف عن الإصدار المدعوم للتعريب (v" + normTarget + ").";
                 }
             } else if (isInstalledNewer) {
-                softVersionWarning = true;
-                softWarningDetail = "يتوفر تحديث جديد للعبة — التعريب الحالي يعمل بأمان للنصوص السابقة، وجارٍ تعريب الإضافات الجديدة";
+                apkMismatchReason = "التعريب قيد التحديث للإصدار الجديد ("
+                        + (installedVerName != null ? "v" + installedVerName : "code=" + installedVc)
+                        + ") — تم إيقاف تثبيت الحزمة الأقدم (v" + targetVerName
+                        + ") لمنع اللعبة من حذفها تلقائياً عند التشغيل.";
             }
         }
 
@@ -5138,6 +5140,17 @@ public class MainActivity extends Activity {
             return;
         }
 
+        if (result != null && result.startsWith("ERR|CATALOG_VERSION_MISMATCH|")) {
+            String[] cParts = result.split("\\|", -1);
+            String liveCv = cParts.length >= 3 ? cParts[2] : "?";
+            String stagedCv = cParts.length >= 4 ? cParts[3] : "?";
+            throw new IllegalStateException(
+                    "التعريب قيد التحديث للإصدار الجديد — كتالوج اللعبة الحي (ContentsVersion=" + liveCv
+                            + ") أحدث من كتالوج حزمة التعريب (" + stagedCv
+                            + "). تم إيقاف التثبيت لمنع اللعبة من حذف التعريب تلقائياً."
+            );
+        }
+
         if (result == null || !result.startsWith("OK|")) {
             throw new IllegalStateException("فشل تطبيق التعريب: " + result);
         }
@@ -5194,7 +5207,18 @@ public class MainActivity extends Activity {
             setBusyUi(true, "جارٍ استعادة الملفات الأصلية من النسخة الاحتياطية...", 20);
             try {
                 String result = executeRestoreSync(mode, this::updateProgress);
-                if (result == null || !result.startsWith("OK|")) {
+                if (result != null && result.startsWith("ERR|CATALOG_VERSION_MISMATCH|")) {
+            String[] cParts = result.split("\\|", -1);
+            String liveCv = cParts.length >= 3 ? cParts[2] : "?";
+            String stagedCv = cParts.length >= 4 ? cParts[3] : "?";
+            throw new IllegalStateException(
+                    "التعريب قيد التحديث للإصدار الجديد — كتالوج اللعبة الحي (ContentsVersion=" + liveCv
+                            + ") أحدث من كتالوج حزمة التعريب (" + stagedCv
+                            + "). تم إيقاف التثبيت لمنع اللعبة من حذف التعريب تلقائياً."
+            );
+        }
+
+        if (result == null || !result.startsWith("OK|")) {
                     throw new IllegalStateException("فشل استعادة الأصل: " + result);
                 }
 
